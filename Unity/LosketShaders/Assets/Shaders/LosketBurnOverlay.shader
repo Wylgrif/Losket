@@ -8,11 +8,21 @@
 //    differee (TexturesUnlimited 1.5, Shaddy, vieux decals...) : Unity les
 //    dessine en avant, APRES l'eclairage differe, et un decal G-buffer serait
 //    recouvert par elles. Le C# (LosketOverlayRig.PickShader) choisit entre
-//    cette variante et Losket/BurnOverlayDeferred d'apres le shader de base.
+//    cette variante et Hidden/Losket/FX/BurnOverlayDeferred d'apres le shader
+//    de base.
 //
 // En rendu avant, on ne peut attenuer un reflet qu'en couvrant le pixel :
 // le reglage _Matte porte l'opacite de la suie a 1 en pleine couche.
-Shader "Losket/BurnOverlay"
+//
+// Le prefixe "Hidden/" du nom est voulu : c'est la convention d'Unity pour un
+// shader qui n'est pas une surface a part entiere, et c'est a lui que les mods
+// qui recensent la coque d'une piece reconnaissent ce qu'ils doivent laisser
+// de cote. Real Windows dessinait nos overlays comme de la coque pleine par-
+// dessus ses masques de vitres. Le "FX" qui suit dit la meme chose a la
+// maniere de KSP (ses effets sont en KSP/FX/...) : Procedural Tiled Heatshield
+// saute ces shaders-la quand il releve la coque a carreler. Voir
+// LosketOverlayRig.ForwardShaderName.
+Shader "Hidden/Losket/FX/BurnOverlay"
 {
 	Properties
 	{

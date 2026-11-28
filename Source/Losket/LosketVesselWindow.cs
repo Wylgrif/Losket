@@ -74,6 +74,22 @@ namespace Losket
 			return touched.Count;
 		}
 
+		/// <summary>Regle "Affecte par" sur toutes les pieces du vaisseau. Ce
+		/// reglage se fige a la pose de chaque piece, d'apres les defauts de la
+		/// partie a ce moment-la : changer les defauts ensuite ne touche pas un
+		/// vaisseau deja construit, et le reprendre piece par piece demande
+		/// autant de menus qu'il a de pieces.</summary>
+		public static int ApplyAffected(string key)
+		{
+			var modules = new List<ModuleLosketBurn>();
+			Collect(modules);
+			for (var i = 0; i < modules.Count; i++) {
+				modules[i].affectedBy = key;
+			}
+			Finish(modules);
+			return modules.Count;
+		}
+
 		/// <summary>Recopie le style d'une piece (reglages Personnalise
 		/// compris) sur toutes les autres. Renvoie le nombre de pieces
 		/// touchees, la source non comptee.</summary>
@@ -90,15 +106,6 @@ namespace Losket
 			}
 			Finish(modules);
 			return modules.Count;
-		}
-
-		public static void SetPreview(bool on)
-		{
-			var modules = new List<ModuleLosketBurn>();
-			Collect(modules);
-			for (var i = 0; i < modules.Count; i++) {
-				modules[i].SetEditorPreview(on);
-			}
 		}
 
 		/// <summary>Les menus de piece ouverts se redessinent, et l'editeur
@@ -139,11 +146,14 @@ namespace Losket
 
 		// Etat du vaisseau, releve quelques fois par seconde et non a chaque
 		// passe d'OnGUI : nombre de pieces, preregle commun (null = plusieurs),
-		// presence de pieces Tuiles et leur type de bouclier commun, apercu
-		// allume quelque part.
+		// presence de pieces Tuiles et leur type de bouclier commun, apercu allume
+		// (LosketPreview, commun au vaisseau).
 		private readonly List<ModuleLosketBurn> modules = new List<ModuleLosketBurn>();
 		private int partCount;
 		private string commonPreset;
+		/// <summary>"Affecte par" commun a tout le vaisseau, null = plusieurs.</summary>
+		private string commonAffected;
+		private string[] affectedLabels;
 		private string shield = LosketKeys.ShieldFlight15;
 		private bool anyPreview;
 		private bool anyTiles;
@@ -179,7 +189,8 @@ namespace Losket
 			LosketVesselStyle.Collect(modules);
 			partCount = modules.Count;
 			commonPreset = partCount > 0 ? modules[0].presetName : null;
-			anyPreview = false;
+			commonAffected = partCount > 0 ? modules[0].affectedBy : null;
+			anyPreview = LosketPreview.Active;
 			string tilesShield = null;
 			var tilesMixed = false;
 			for (var i = 0; i < modules.Count; i++) {
@@ -187,7 +198,9 @@ namespace Losket
 				if (m.presetName != commonPreset) {
 					commonPreset = null;
 				}
-				anyPreview |= m.EditorPreview;
+				if (m.affectedBy != commonAffected) {
+					commonAffected = null;
+				}
 				if (m.presetName == LosketKeys.PresetTiles) {
 					if (tilesShield == null) {
 						tilesShield = m.tileShield;
@@ -281,6 +294,24 @@ namespace Losket
 				}
 			}
 
+			// "Affecte par" de tout le vaisseau : la case marquee est celle que
+			// toutes les pieces partagent, aucune si elles different.
+			GUILayout.Space(6f);
+			GUILayout.Label(Localizer.Format("#LOC_Losket_AffectedBy"));
+			if (affectedLabels == null) {
+				affectedLabels = LosketKeys.AffectedDisplay();
+			}
+			var affectedNow = commonAffected != null
+				? System.Array.IndexOf(LosketKeys.AffectedOptions, commonAffected) : -1;
+			var affectedChosen = GUILayout.SelectionGrid(affectedNow, affectedLabels, 2);
+			if (affectedChosen != affectedNow && affectedChosen >= 0) {
+				var n = LosketVesselStyle.ApplyAffected(LosketKeys.AffectedOptions[affectedChosen]);
+				Say(n > 0
+					? Localizer.Format("#LOC_Losket_Vessel_Applied", affectedLabels[affectedChosen], n)
+					: Localizer.Format("#LOC_Losket_Vessel_Empty"));
+				Survey();
+			}
+
 			var all = LosketUserPresets.All;
 			if (all.Count > 0) {
 				GUILayout.Space(6f);
@@ -297,7 +328,9 @@ namespace Losket
 			GUILayout.Space(6f);
 			if (GUILayout.Button(Localizer.Format(anyPreview
 				    ? "#LOC_Losket_PreviewHide" : "#LOC_Losket_PreviewShow"))) {
-				LosketVesselStyle.SetPreview(!anyPreview);
+				// L'apercu est commun au vaisseau et vient avec sa fenetre de
+				// reglages (LosketPreview).
+				LosketPreview.Toggle();
 				Survey();
 			}
 

@@ -25,6 +25,11 @@ Losket adds a toolbar button in the space centre, the editor and in flight. It
 opens a small window with the global defaults. The same options also live in
 Settings > Difficulty > Losket.
 
+Among them, **Preset of new parts** picks the preset every part gets when you
+take it from the parts list, instead of Soot: any built-in preset or one you
+saved. It only concerns parts placed from then on. For a craft you have
+already built, use the **Whole vessel** window described below.
+
 Everything else is per part, in the editor. Right-click a part and look for the
 Losket group:
 
@@ -42,8 +47,9 @@ Losket group:
   saved yourself (below) are listed after these. Switching a part to a bare
   metal variant (Restock's Metallic tanks, or any variant whose name or theme
   is listed in the module's `metalVariants` field) selects the Metal preset
-  for you; switching back while Metal is still selected returns to Soot.
-  A Custom or saved preset is left alone.
+  for you; switching back while Metal is still selected returns to the preset
+  of new parts (Soot unless you changed it). A Custom or saved preset is left
+  alone.
 - Advanced settings — opens a window with the individual sliders: deposit
   colour, heat tint, bleaching, sharpness, pattern scale, streak length, a
   blend between blotches and streaks, and a Reflections switch (see
@@ -58,12 +64,18 @@ Losket group:
   `GameData/Losket/PluginData/Presets/`; **Folder** opens it, so a file
   dropped there is picked up with **Reload**. Keep that folder when you
   update the mod.
-- Preview scorching — shows the effect in the editor without flying.
+- Preview scorching — shows the effect in the editor without flying, on the
+  whole vessel at once. It opens a small window where you set the reentry it
+  simulates: the attitude on a round pad (centre = nose first, move away from
+  it to raise the angle of attack, downwards for belly first, upwards for
+  back first), the accumulated scorching, the peak skin temperature and how
+  well the attitude was held. Parts that are not affected by scorching show
+  nothing, as in flight. Closing the window hides the preview.
 - Whole vessel — in the VAB and SPH, the toolbar window has a **Whole vessel
   scorching...** button. It opens a window listing the presets (yours
   included): click one and every part of the vessel takes it. The same window
-  switches the Tiles heat shield type and the preview for the whole vessel at
-  once. To spread a Custom look instead, tune one part in its Advanced
+  switches the Tiles heat shield type, sets **Affected by** on every part and
+  opens the preview. To spread a Custom look instead, tune one part in its Advanced
   settings window and click **Apply to the whole vessel** there. Each part
   still keeps its own setting afterwards, and parts added later start with
   the default preset.

@@ -52,9 +52,12 @@ namespace Losket
 			AffectedNone, AffectedBurn, AffectedDust, AffectedBoth,
 		};
 
-		/// <summary>Preregles livres avec le mod, dans l'ordre d'affichage.</summary>
+		/// <summary>Preregles livres avec le mod, dans l'ordre d'affichage.
+		/// Trainees vient apres Tuiles : c'est l'ancienne facon de faire les
+		/// traces d'un bouclier, que le motif Tuiles remplace des que la piece
+		/// a des tuiles a lire. Il reste pour les surfaces qui n'en ont pas.</summary>
 		public static readonly string[] BuiltInPresets = {
-			PresetSoot, PresetSootGrey, PresetNatural, PresetMetal, PresetStreaks, PresetTiles,
+			PresetSoot, PresetSootGrey, PresetNatural, PresetMetal, PresetTiles, PresetStreaks,
 		};
 
 		public static string UserPresetKey(string name)
@@ -87,6 +90,24 @@ namespace Losket
 				keys[i++] = UserPresetKey(n);
 			}
 			keys[i] = PresetCustom;
+			return keys;
+		}
+
+		/// <summary>Cles que peut prendre le preregle par defaut des nouvelles
+		/// pieces (reglages) : les preregles livres puis ceux du joueur.
+		/// Personnalise n'en est pas : ce n'est pas un style, c'est l'etat
+		/// d'une piece reglee a la main.</summary>
+		public static string[] DefaultPresetOptions()
+		{
+			var users = LosketUserPresets.Names();
+			var keys = new string[BuiltInPresets.Length + users.Count];
+			var i = 0;
+			foreach (var k in BuiltInPresets) {
+				keys[i++] = k;
+			}
+			foreach (var n in users) {
+				keys[i++] = UserPresetKey(n);
+			}
 			return keys;
 		}
 

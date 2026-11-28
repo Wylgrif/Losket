@@ -123,9 +123,10 @@ namespace Losket
 				return;
 			}
 
-			var shader = LosketBootstrap.GetShader("Losket/BurnOverlay");
+			var shader = LosketOverlayRig.FindForwardShader();
 			if (shader == null) {
-				LosketBootstrap.LogError("shader Losket/BurnOverlay absent du bundle");
+				LosketBootstrap.LogError("shader " + LosketOverlayRig.ForwardShaderName +
+					" absent du bundle");
 				return;
 			}
 

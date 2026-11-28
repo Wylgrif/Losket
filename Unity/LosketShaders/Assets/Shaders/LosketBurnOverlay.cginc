@@ -1,6 +1,6 @@
 // Calcul du depot de Losket, commun aux deux shaders d'overlay :
-//  - Losket/BurnOverlay          : passe avant seule (fondu alpha) ;
-//  - Losket/BurnOverlayDeferred  : passe G-buffer + passe avant de repli.
+//  - Hidden/Losket/FX/BurnOverlay          : passe avant seule (fondu alpha) ;
+//  - Hidden/Losket/FX/BurnOverlayDeferred  : passe G-buffer + passe avant de repli.
 // Le C# choisit l'un ou l'autre par overlay, d'apres le shader de la piece
 // (LosketOverlayRig.PickShader). Ce fichier n'est pas un asset du bundle :
 // Unity le compile dans chaque shader qui l'inclut.

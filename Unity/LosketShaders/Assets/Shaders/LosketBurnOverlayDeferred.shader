@@ -1,6 +1,7 @@
 // Variante differee de l'overlay de brulure : decal dans le G-buffer.
 // Tout le calcul du depot est dans LosketBurnOverlay.cginc ; les proprietes
-// sont les memes que Losket/BurnOverlay (voir ce fichier pour leur sens), de
+// sont les memes que Hidden/Losket/FX/BurnOverlay (voir ce fichier pour leur
+// sens, et pour la raison du prefixe "Hidden/" et du "FX"), de
 // sorte qu'un materiau peut passer d'une variante a l'autre sans rien perdre.
 //
 // Le C# (LosketOverlayRig.PickShader) choisit cette variante pour les pieces
@@ -19,7 +20,7 @@
 // Deferred), ou overlay pousse au-dela de la file 2500 par une piece de base
 // transparente. Unity choisit la passe d'apres la camera et la file, sans
 // intervention du C#.
-Shader "Losket/BurnOverlayDeferred"
+Shader "Hidden/Losket/FX/BurnOverlayDeferred"
 {
 	Properties
 	{

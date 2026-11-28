@@ -182,11 +182,70 @@ namespace Losket
 			       name == ExhaustOverlayName;
 		}
 
+		/// <summary>Noms des deux shaders d'overlay dans le bundle. Le prefixe
+		/// "Hidden/" est voulu : Real Windows recense tous les renderers d'une
+		/// piece habitee pour dessiner sa coque dans un masque de vitres, et ne
+		/// laisse de cote que les shaders qu'il sait ne pas etre de la coque,
+		/// "Hidden/" en tete (c'est aussi le prefixe des siens). Sous l'ancien
+		/// nom, nos overlays - meme maillage que la coque, dessines apres elle -
+		/// y etaient peints comme de la coque pleine, par-dessus les vitres :
+		/// plus aucun interieur visible des que la piece portait une marque.
+		/// Le "FX" joue le meme role aupres de Procedural Tiled Heatshield, qui
+		/// releve les maillages de la coque pour y poser ses tuiles et saute
+		/// ceux dont le shader porte ce mot (comme les effets KSP/FX de KSP) :
+		/// sans lui, il aurait pris nos overlays - ceux de ses propres tuiles
+		/// compris - pour de la coque a carreler.
+		/// </summary>
+		public const string ForwardShaderName = "Hidden/Losket/FX/BurnOverlay";
+		public const string DeferredShaderName = "Hidden/Losket/FX/BurnOverlayDeferred";
+
+		/// <summary>Shader d'overlay "avant", null si le bundle ne l'a pas.</summary>
+		public static Shader FindForwardShader()
+		{
+			return FindShader(ForwardShaderName);
+		}
+
+		/// <summary>Cherche un shader d'overlay, sous son ancien nom
+		/// ("Losket/...") a defaut : une DLL a jour posee a cote d'un bundle qui ne
+		/// l'est pas doit continuer a marquer les pieces, quitte a retrouver le
+		/// defaut des vitres. Le journal dit alors de recompiler le bundle.</summary>
+		private static Shader FindShader(string name)
+		{
+			var shader = LosketBootstrap.GetShader(name);
+			if (shader != null || !LosketBootstrap.ShadersLoaded) {
+				return shader;
+			}
+			shader = LosketBootstrap.GetShader(name.Replace("Hidden/Losket/FX/", "Losket/"));
+			if (shader != null && staleBundleWarned.Add(name)) {
+				LosketBootstrap.LogWarning("le bundle de shaders date d'avant le renommage en " +
+					name + " : recompile-le, sinon Real Windows perd ses vitres sur les pieces marquees");
+			}
+			return shader;
+		}
+
+		private static readonly HashSet<string> staleBundleWarned = new HashSet<string>();
+
 		private readonly List<Renderer> overlays = new List<Renderer>();
 		private readonly List<Renderer> sources = new List<Renderer>();
 		private readonly List<Material> materials = new List<Material>();
 		private readonly List<Material[]> materialSlots = new List<Material[]>();
 		private readonly List<Bounds> meshBounds = new List<Bounds>();
+
+		// Tuiles en vraie geometrie (Procedural Tiled Heatshield, voir
+		// LosketTiledShield et LosketTileChart). Ces tuiles appartiennent a la
+		// piece "tuiles" qui les a posees, pas a la piece qu'elles couvrent et
+		// sous laquelle le mod les accroche en vol : c'est le module Losket de
+		// la piece "tuiles" qui les brule (sa dose, son "Affecte par", son
+		// preregle), par un rig construit sur ses seuls maillages de tuiles
+		// (CreateForTiles). Le rig de brulure d'une piece ordinaire les saute
+		// (skipTiles) ; ceux de poussiere et de panaches les couvrent comme le
+		// reste de la piece.
+		// Par overlay : vrai si sa source est un maillage de tuiles, et son
+		// MeshFilter, dont le maillage passe a la carte continue des tuiles
+		// quand le motif Tuiles est choisi (null pour un maillage skinne).
+		private readonly List<bool> tileSources = new List<bool>();
+		private readonly List<MeshFilter> filters = new List<MeshFilter>();
+		private bool skipTiles;
 
 		/// <summary>Carte de joints par texture de base, pour le motif Tuiles :
 		/// detecteur de lignes cuit une fois par texture (Losket/SeamMap) dans
@@ -293,12 +352,17 @@ namespace Losket
 		/// L'ordre de parcours est deterministe : la comparaison de peremption
 		/// peut se faire element a element.
 		/// </summary>
-		public static void CollectEligible(Part part, List<Renderer> result)
+		public static void CollectEligible(Part part, List<Renderer> result, bool skipTiles = false)
 		{
 			result.Clear();
 			CollectDecalNames(part, decalScratch);
 			foreach (var source in part.GetComponentsInChildren<Renderer>(false)) {
 				if (source == null) {
+					continue;
+				}
+				// Tuiles de Procedural Tiled Heatshield : brulees par leur
+				// propre piece, pas par celle qui les porte.
+				if (skipTiles && LosketTiledShield.IsTileRenderer(source)) {
 					continue;
 				}
 				// Seuls les maillages. Particules, lignes et trainees ne sont
@@ -421,12 +485,19 @@ namespace Losket
 		/// </summary>
 		public bool IsStale(Part part)
 		{
-			CollectEligible(part, censusScratch);
-			if (censusScratch.Count != sources.Count) {
+			CollectEligible(part, censusScratch, skipTiles);
+			return IsStale(censusScratch);
+		}
+
+		/// <summary>La meme question pour un rig de tuiles (CreateForTiles) :
+		/// vrai si la liste des maillages de tuiles n'est plus celle du rig.</summary>
+		public bool IsStale(List<Renderer> current)
+		{
+			if (current.Count != sources.Count) {
 				return true;
 			}
-			for (var i = 0; i < censusScratch.Count; i++) {
-				if (!ReferenceEquals(censusScratch[i], sources[i])) {
+			for (var i = 0; i < current.Count; i++) {
+				if (!ReferenceEquals(current[i], sources[i])) {
 					return true;
 				}
 			}
@@ -446,20 +517,60 @@ namespace Losket
 			string overlayName = OverlayName)
 		{
 			var rig = new LosketOverlayRig(ownerId, overlayName);
-			rig.partTransform = part.transform;
-			rig.forwardShader = shader;
+			// Le rig de brulure laisse les tuiles de Procedural Tiled Heatshield
+			// a leur piece, des lors qu'on sait la retrouver.
+			rig.skipTiles = overlayName == OverlayName && LosketTiledShield.DecalDriven;
 
 			var stale = 0;
 			foreach (var t in part.GetComponentsInChildren<Transform>(true)) {
-				if (t != null && t.name == overlayName &&
-				    t.GetComponentInParent<Part>() == part) {
-					UnityEngine.Object.Destroy(t.gameObject);
-					stale++;
+				if (t == null || t.name != overlayName || t.GetComponentInParent<Part>() != part) {
+					continue;
 				}
+				// L'overlay d'un maillage de tuiles vit sous cette piece mais
+				// appartient au rig de la piece "tuiles".
+				if (rig.skipTiles && t.parent != null &&
+				    LosketTiledShield.IsTileRenderer(t.parent.GetComponent<Renderer>())) {
+					continue;
+				}
+				UnityEngine.Object.Destroy(t.gameObject);
+				stale++;
 			}
 
-			CollectEligible(part, censusScratch);
-			foreach (var source in censusScratch) {
+			CollectEligible(part, censusScratch, rig.skipTiles);
+			rig.Build(part, shader, censusScratch, stale);
+			return rig;
+		}
+
+		/// <summary>
+		/// Rig de brulure d'une piece "tuiles" de Procedural Tiled Heatshield :
+		/// ses overlays couvrent les maillages de tuiles qu'elle a poses, ou
+		/// qu'ils soient accroches (sous elle dans l'editeur, sous les pieces
+		/// couvertes en vol). La liste vient de LosketTiledShield.CollectTiles.
+		/// </summary>
+		public static LosketOverlayRig CreateForTiles(Part part, List<Renderer> tiles, Shader shader,
+			string ownerId)
+		{
+			var rig = new LosketOverlayRig(ownerId, OverlayName);
+			var stale = 0;
+			foreach (var tile in tiles) {
+				for (var i = tile.transform.childCount - 1; i >= 0; i--) {
+					var child = tile.transform.GetChild(i);
+					if (child.name == OverlayName) {
+						UnityEngine.Object.Destroy(child.gameObject);
+						stale++;
+					}
+				}
+			}
+			rig.Build(part, shader, tiles, stale);
+			return rig;
+		}
+
+		private void Build(Part part, Shader shader, List<Renderer> list, int stale)
+		{
+			partTransform = part.transform;
+			forwardShader = shader;
+
+			foreach (var source in list) {
 				var mesh = SourceMesh(source);
 
 				var go = new GameObject(overlayName);
@@ -468,8 +579,8 @@ namespace Losket
 
 				// Variante avant ou differee selon le shader de la piece.
 				var sourceMat = source.sharedMaterial;
-				var material = new Material(PickShader(shader, sourceMat));
-				rig.defaultQueue = material.renderQueue;
+				var material = new Material(PickShader(forwardShader, sourceMat));
+				defaultQueue = material.renderQueue;
 				if (LosketBootstrap.TemperLut != null) {
 					material.SetTexture("_TemperLut", LosketBootstrap.TemperLut);
 				}
@@ -490,6 +601,7 @@ namespace Losket
 
 				Renderer renderer;
 				Bounds bounds;
+				MeshFilter filter = null;
 				var skinnedSource = source as SkinnedMeshRenderer;
 				if (skinnedSource != null) {
 					// Maillage skinne : l'overlay est lui aussi un
@@ -506,7 +618,8 @@ namespace Losket
 					renderer = skinned;
 					bounds = skinnedSource.localBounds;
 				} else {
-					go.AddComponent<MeshFilter>().sharedMesh = mesh;
+					filter = go.AddComponent<MeshFilter>();
+					filter.sharedMesh = mesh;
 					renderer = go.AddComponent<MeshRenderer>();
 					bounds = mesh.bounds;
 				}
@@ -519,19 +632,23 @@ namespace Losket
 				renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 				renderer.receiveShadows = false;
 
-				rig.overlays.Add(renderer);
-				rig.sources.Add(source);
-				rig.sourceShaders.Add(sourceMat != null ? sourceMat.shader : null);
-				rig.materials.Add(material);
-				rig.materialSlots.Add(slots);
-				rig.repairCounts.Add(0);
-				rig.meshBounds.Add(bounds);
-				rig.baseMasks.Add(mask);
+				overlays.Add(renderer);
+				sources.Add(source);
+				sourceShaders.Add(sourceMat != null ? sourceMat.shader : null);
+				materials.Add(material);
+				materialSlots.Add(slots);
+				repairCounts.Add(0);
+				meshBounds.Add(bounds);
+				baseMasks.Add(mask);
+				var isTile = filter != null && LosketTiledShield.IsTileRenderer(source);
+				tileSources.Add(isTile);
+				filters.Add(filter);
 			}
 
-			LosketBootstrap.Log(ownerId + " : " + rig.overlays.Count + " overlay(s)" +
+			FollowSortOrder(part);
+
+			LosketBootstrap.Log(ownerId + " : " + overlays.Count + " overlay(s)" +
 				(stale > 0 ? ", " + stale + " orphelin(s) purge(s)" : ""));
-			return rig;
 		}
 
 		/// <summary>Pousse les parametres vers tous les overlays de la piece.</summary>
@@ -556,6 +673,7 @@ namespace Losket
 				// fantome de poussiere flotter a sa place.
 				var src = sources[i];
 				var srcVisible = src != null && src.enabled;
+				var tile = tileSources[i];
 				if (r.enabled != srcVisible) {
 					r.enabled = srcVisible;
 				}
@@ -600,6 +718,12 @@ namespace Losket
 				var current = r.sharedMaterial;
 				if (!ReferenceEquals(current, m)) {
 					Repair(i, r, m, current);
+				}
+
+				// Le mod refait son maillage de tuiles sur place, nombre de
+				// sous-maillages compris.
+				if (tile) {
+					SyncSlots(i, r, m, src);
 				}
 
 				var b = meshBounds[i];
@@ -666,8 +790,18 @@ namespace Losket
 				m.SetFloat("_FlowMin", flowMin);
 				m.SetFloat("_FlowRange", flowRange);
 				m.SetFloat("_BurnMag", p.BurnMag);
-				m.SetFloat("_PeakTemp", p.PeakTemp);
-				m.SetFloat("_TemperGain", p.TemperGain);
+				// Tuiles en relief sous le motif Tuiles : de la ceramique, pas de
+				// l'acier, donc pas de revenu. Le shader ne le coupe qu'aux deux
+				// tiers sur des tuiles (1 - densite de joints, soit 1 - 0,32) :
+				// une piece dont le pic de temperature tombait dans les jaunes de
+				// la LUT (470 a 530 K) sortait doree d'un bord a l'autre, ses
+				// voisines plus chaudes voilees de gris, les plus froides noires
+				// (retour du joueur du 2026-11-28). La temperature est remise a
+				// zero elle aussi : c'est elle qui teinte les coulures pales, qui
+				// fondent vers la couleur du revenu et non vers celle du depot.
+				var ceramic = tile && p.Pattern > 1.5f;
+				m.SetFloat("_PeakTemp", ceramic ? 0f : p.PeakTemp);
+				m.SetFloat("_TemperGain", ceramic ? 0f : p.TemperGain);
 				m.SetFloat("_DirPower", p.DirPower);
 				m.SetFloat("_Spread", p.Spread);
 				m.SetFloat("_Wrap", p.Wrap);
@@ -686,7 +820,22 @@ namespace Losket
 				// Motif Tuiles : carte de joints de la texture de base, cuite une
 				// fois par texture (SeamMapFor), seulement quand le motif est en
 				// service : la cuisson coute un blit, inutile pour la suie.
-				if (p.Pattern > 1.5f) {
+				LosketTileChart chart = null;
+				if (p.Pattern > 1.5f && tile) {
+					// Tuiles en vraie geometrie : ni joints peints ni UV continus.
+					// La carte des tuiles fournit les deux (LosketTileChart) ;
+					// tant qu'elle n'est pas prete, le motif ne dessine rien.
+					chart = LosketTileChart.For(SourceMesh(src),
+						ObjectRoot(r).InverseTransformDirection(p.WorldFlowDir));
+					m.SetTexture("_SeamMap", chart != null ? chart.Seam : null);
+					m.SetFloat("_SeamOn", chart != null ? 1f : 0f);
+					m.SetTexture("_TileBase", chart != null ? chart.Base : null);
+					// La texture de base de la carte fait le double de sa carte
+					// de joints, comme une texture de piece.
+					m.SetFloat("_TileBaseLod", 1f);
+					m.SetTextureScale("_BaseTex", Vector2.one);
+					m.SetTextureOffset("_BaseTex", Vector2.zero);
+				} else if (p.Pattern > 1.5f) {
 					var baseTexture = MainTextureOf(srcMat);
 					var seam = SeamMapFor(baseTexture);
 					m.SetTexture("_SeamMap", seam);
@@ -709,20 +858,37 @@ namespace Losket
 					m.SetFloat("_SeamOn", 0f);
 					m.SetTexture("_TileBase", null);
 				}
-				m.SetFloat("_TileSize", p.TileSize);
+				if (tile) {
+					// L'overlay porte la carte quand le motif Tuiles la demande,
+					// le maillage du mod (UV d'atlas) sinon.
+					var wanted = chart != null ? chart.Mesh : SourceMesh(src);
+					if (!ReferenceEquals(filters[i].sharedMesh, wanted)) {
+						filters[i].sharedMesh = wanted;
+					}
+				}
+				// Cellules de tirage du motif : comptees en texels de la carte.
+				// Sur des tuiles en relief elles se donnent en metres, et les
+				// coulures sont allongees (LosketTileChart.TileSizeFor).
+				var objScale = ObjectRoot(r).lossyScale;
+				m.SetFloat("_TileSize", chart != null
+					? chart.TileSizeFor(p.TileSize, Mathf.Max(Mathf.Abs(objScale.x),
+						Mathf.Max(Mathf.Abs(objScale.y), Mathf.Abs(objScale.z))))
+					: p.TileSize);
 				m.SetFloat("_LeakFrac", p.TileLeak);
 				m.SetFloat("_BrokenFrac", p.TileBroken);
-				m.SetFloat("_StreakLength", p.TileLength);
+				m.SetFloat("_StreakLength", p.TileLength * (chart != null ? LosketTileChart.StreakScale : 1f));
 				m.SetFloat("_FanTan", Mathf.Tan(p.TileFan * Mathf.Deg2Rad));
 				m.SetFloat("_EdgeWear", p.TileEdgeWear);
 				m.SetFloat("_TileStyle", p.TileStyle > 0.5f ? 1f : 0f);
 				m.SetFloat("_TileSeed", p.TileSeed);
-				m.SetVector("_RustPos", rustPos);
+				// Pas de tuile manquante peinte sur des tuiles en relief : le
+				// mod en retire de vraies (perte de tuiles a la rentree).
+				m.SetVector("_RustPos", tile ? Vector4.zero : rustPos);
 				m.SetVector("_RustNormal", rustNormal);
 				// Le rayon en UV n'est donne qu'a l'overlay qui porte la
 				// tuile : lui seul la dessine, les autres n'en gardent que
 				// la largeur de depart de la coulure.
-				m.SetVector("_RustTile", i == rustIndex
+				m.SetVector("_RustTile", i == rustIndex && !tile
 					? rustTile : new Vector4(0f, 0f, 0f, rustTile.w));
 
 				// Le point d'impact est stocke en espace piece ; le shader
@@ -749,6 +915,27 @@ namespace Losket
 					m.renderQueue = queue;
 				}
 			}
+		}
+
+		/// <summary>
+		/// Garde un materiau par sous-maillage sur l'overlay d'un maillage de
+		/// tuiles : le mod reconstruit ce maillage sur place (reglage change
+		/// dans l'editeur, tuiles perdues en vol) et leur nombre change avec
+		/// lui. Sans cela les sous-maillages en plus resteraient nus.
+		/// </summary>
+		private void SyncSlots(int i, Renderer r, Material m, Renderer source)
+		{
+			var mesh = SourceMesh(source);
+			var count = mesh != null ? mesh.subMeshCount : 0;
+			if (count == 0 || count == materialSlots[i].Length) {
+				return;
+			}
+			var slots = new Material[count];
+			for (var k = 0; k < count; k++) {
+				slots[k] = m;
+			}
+			materialSlots[i] = slots;
+			r.sharedMaterials = slots;
 		}
 
 		private bool SourceVisible(int i)
@@ -805,7 +992,8 @@ namespace Losket
 			RenderTexture pickedSeam = null;
 			for (var i = 0; i < overlays.Count; i++) {
 				var r = overlays[i];
-				if (r == null || !SourceVisible(i) || sources[i] is SkinnedMeshRenderer) {
+				if (r == null || !SourceVisible(i) || sources[i] is SkinnedMeshRenderer ||
+				    tileSources[i]) {
 					continue;
 				}
 				var srcMat = sources[i].sharedMaterial;
@@ -959,8 +1147,111 @@ namespace Losket
 			return u.name != null && u.name.EndsWith(" (Instance)", StringComparison.Ordinal);
 		}
 
+		// --- Ordre de tri : l'overlay suit sa source -------------------------
+
+		/// <summary>
+		/// Rigs dont les overlays recopient l'ordre de tri de leur source
+		/// (Renderer.sortingOrder) avant chaque rendu : ceux des pieces
+		/// habitees, en vol.
+		///
+		/// Pour percer une vitre, Real Windows pose a chaque image un cache
+		/// qui ecrit la profondeur des vitres, puis fait dessiner la coque de
+		/// la piece juste apres lui en lui donnant un ordre de tri de 1000 et
+		/// plus. Chez Unity cet ordre prime sur la file de rendu : un overlay
+		/// reste a 0 passerait AVANT la coque et serait recouvert par elle -
+		/// plus aucune marque sur un cockpit. Tant que Real Windows prenait
+		/// nos overlays pour de la coque il les reordonnait lui-meme ; depuis
+		/// qu'il les laisse de cote (voir ForwardShaderName), c'est a nous de
+		/// suivre. La regle ne dit rien de Real Windows : un overlay se trie
+		/// avec la surface qu'il couvre, quel que soit le mod qui la deplace.
+		/// Limitee aux pieces a interieur pour ne pas interroger a chaque
+		/// camera les milliers d'overlays d'un gros vaisseau : ce sont les
+		/// seules dont la coque est percee.
+		/// </summary>
+		private static readonly List<LosketOverlayRig> sortFollowers =
+			new List<LosketOverlayRig>();
+		private static readonly Camera.CameraCallback sortPreCull = OnSortPreCull;
+		private static readonly Camera.CameraCallback sortPreRender = OnSortPreRender;
+
+		private static bool HasInterior(Part part)
+		{
+			var info = part.partInfo;
+			return info != null && info.internalConfig != null &&
+			       info.internalConfig.HasValue("name");
+		}
+
+		private void FollowSortOrder(Part part)
+		{
+			if (!HighLogic.LoadedSceneIsFlight || overlays.Count == 0 || !HasInterior(part)) {
+				return;
+			}
+			if (sortFollowers.Count == 0) {
+				Camera.onPreCull += sortPreCull;
+				Camera.onPreRender += sortPreRender;
+			}
+			sortFollowers.Add(this);
+		}
+
+		private void UnfollowSortOrder()
+		{
+			if (sortFollowers.Remove(this) && sortFollowers.Count == 0) {
+				Camera.onPreCull -= sortPreCull;
+				Camera.onPreRender -= sortPreRender;
+			}
+		}
+
+		/// <summary>Recopie l'ordre de tri des sources. Vrai si un overlay a
+		/// du etre deplace. Les rigs abandonnes sans Destroy (remplaces apres
+		/// un recensement perime) sortent de la liste quand leur dernier
+		/// overlay a disparu ; ceux partis sur un panneau largue continuent de
+		/// suivre leur panneau.</summary>
+		private static bool SyncSortOrders()
+		{
+			var moved = false;
+			for (var i = sortFollowers.Count - 1; i >= 0; i--) {
+				var rig = sortFollowers[i];
+				var alive = false;
+				for (var k = 0; k < rig.overlays.Count; k++) {
+					var overlay = rig.overlays[k];
+					var source = rig.sources[k];
+					if (overlay == null || source == null) {
+						continue;
+					}
+					alive = true;
+					var order = source.sortingOrder;
+					if (overlay.sortingOrder != order) {
+						overlay.sortingOrder = order;
+						moved = true;
+					}
+				}
+				if (!alive) {
+					rig.UnfollowSortOrder();
+				}
+			}
+			return moved;
+		}
+
+		private static void OnSortPreCull(Camera camera)
+		{
+			SyncSortOrders();
+		}
+
+		/// <summary>Un ordre qui a encore bouge entre notre onPreCull et le
+		/// rendu a ete change par un abonne passe apres nous (Real Windows s'y
+		/// abonne a l'entree en vol, parfois apres le premier rig) : on se
+		/// remet en fin de liste pour lire, des l'image suivante, les ordres
+		/// definitifs. Une seule image decalee, puis plus rien.</summary>
+		private static void OnSortPreRender(Camera camera)
+		{
+			if (SyncSortOrders() && sortFollowers.Count > 0) {
+				Camera.onPreCull -= sortPreCull;
+				Camera.onPreCull += sortPreCull;
+			}
+		}
+
 		public void Destroy()
 		{
+			UnfollowSortOrder();
 			var repairs = 0;
 			foreach (var count in repairCounts) {
 				repairs += count;
@@ -998,6 +1289,8 @@ namespace Losket
 			meshBounds.Clear();
 			baseMasks.Clear();
 			sourceShaders.Clear();
+			tileSources.Clear();
+			filters.Clear();
 		}
 
 		private static Shader deferredShader;
@@ -1022,7 +1315,7 @@ namespace Losket
 		{
 			if (!deferredLookedUp) {
 				deferredLookedUp = true;
-				deferredShader = LosketBootstrap.GetShader("Losket/BurnOverlayDeferred");
+				deferredShader = FindShader(DeferredShaderName);
 			}
 			if (deferredShader == null || !RendersDeferred(sourceMat)) {
 				return forward;

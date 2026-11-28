@@ -355,9 +355,7 @@ namespace Losket
 			if (!HighLogic.LoadedSceneIsFlight) {
 				return;
 			}
-			shader = LosketBootstrap.ShadersLoaded
-				? LosketBootstrap.GetShader("Losket/BurnOverlay")
-				: null;
+			shader = LosketOverlayRig.FindForwardShader();
 			owner = part.FindModuleImplementing<ModuleLosketBurn>();
 			stowage = LosketStowage.For(part);
 

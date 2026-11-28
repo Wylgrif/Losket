@@ -141,9 +141,11 @@ Without OpenGLCore, shaders appear magenta for players launching KSP with
 `-force-glcore`.
 
 **Two overlay shaders.** The deposit maths live in `LosketBurnOverlay.cginc`,
-shared by `Losket/BurnOverlay` (a `ForwardBase` pass only: alpha blend over
-the lit image) and `Losket/BurnOverlayDeferred` (a `Deferred` G-buffer pass
-plus the same forward pass as fallback). `LosketOverlayRig.PickShader`
+shared by `Hidden/Losket/FX/BurnOverlay` (a `ForwardBase` pass only: alpha
+blend over the lit image) and `Hidden/Losket/FX/BurnOverlayDeferred` (a
+`Deferred` G-buffer pass plus the same forward pass as fallback). The
+`Hidden/` prefix and the `FX` segment are deliberate, see *Real Windows* and
+*Procedural Tiled Heatshield* below. `LosketOverlayRig.PickShader`
 chooses per overlay from the *base* material: the deferred variant only when
 that material has a pass named `DEFERRED`, which is what surface shaders and
 the Standard shader generate, hence what Deferred's replacement shaders and
@@ -168,3 +170,153 @@ Deferred's replacement shaders zero the SH ambient in their deferred pass and
 compute ambient later from the G-buffer, which is why the pass does not touch
 RT3. The in-flight diagnostic (`DumpRenderState`, developer sliders option)
 logs the camera's actual rendering path and each overlay's shader.
+
+**Real Windows.** Real Windows (1.2.2) lists every `MeshRenderer` under a
+crewed part and draws it into a hull id/mask target, depth-tested `LEqual`,
+to know where the windows are. An overlay is the same mesh as the hull, drawn
+after it, and has no colour map to build a window mask from: it was drawn as
+*solid hull* over the window mask, and the part lost its interior as soon as
+it carried a mark. Real Windows skips shaders whose name starts with
+`Hidden/` (its own are named that way), which is why the two overlay shaders
+are. Being skipped has a cost: for see-through windows Real Windows gives the
+hull renderers a `sortingOrder` of 1000+ each frame (after a cut-out quad that
+writes the window depth), and sorting order beats render queue, so an overlay
+left at 0 would be drawn *before* the hull and painted over. The rig therefore
+copies each source renderer's `sortingOrder` to its overlay in
+`Camera.onPreCull`, for crewed parts in flight, and moves its handler to the
+end of the list when it sees an order change after it ran
+(`LosketOverlayRig.SyncSortOrders`). Result: marks on the hull, clean glass.
+
+**Editor preview.** One shared state for the whole vessel (`LosketPreview`),
+not a flag per part: the part-menu button and the *Whole vessel* window both
+toggle it, and it lives with its settings window (`LosketPreviewWindow`).
+Each part is drawn as the flight would draw it for the chosen reentry: wind
+direction from two angles in the root part's frame (angle of attack between
+the root's +Y and the trajectory, roll around +Y with 0 = the root's +Z, the
+belly in KSP's convention), pattern frame relative to the root as
+`EnsurePatternFrame` captures it, one spread window for the vessel, and the
+flight's own formulas for peak temperature, wrap and directional power. The
+spread window uses the parts' renderer bounds where the flight uses part
+origins plus a margin: same result on a multi-part vessel, but a single large
+part would otherwise preview with a three-metre gradient. Nothing is saved.
+Parts whose "Affected by" excludes scorching show nothing.
+
+**Preset of new parts.** `LosketSettings.defaultPreset` holds a preset key.
+KSP's difficulty menu shows a choice among `ValidValues` by its raw value, so
+the menu is given a string *property* (`DefaultPresetChoice`, not persisted)
+that reads and writes the key through its translated label. The default is
+applied by `LosketEditorDefaults` on `ConstructionEventType.PartCreated`,
+which KSP fires for a part taken from the list, for the first pod, and for
+the root of a dropped subassembly: `ModuleLosketBurn.ApplyDefaultPreset`
+leaves alone any part whose module went through `OnLoad` with saved fields.
+Copies and symmetry counterparts inherit from their source. Parts that never
+pass through the editor keep Soot.
+
+**Toolbar Controller.** Optional, called by reflection from
+`LosketAppButton` (no assembly reference, Losket must load without it):
+`RegisterMod` at the main menu, then one `ToolbarControl` component per game
+session. The component is destroyed when the stock launcher is, because
+Toolbar Controller stops listening to the launcher at that point and would not
+put the button back.
+
+**Procedural Tiled Heatshield** (`GameData/AblatorDecals`, 1.12.1). Its tiles
+are real geometry: each tile is its own little mesh (top and bevel sharing
+vertices, side walls apart), mapped to a random cell of a 4x4 atlas, with the
+joints and the back in the last two submeshes. The Tiles pattern needs the
+opposite, joints painted in a texture and UVs continuous from one tile to the
+next. `LosketTileChart` builds both from the geometry, on the CPU:
+
+- tiles are the vertex-connected components whose UVs span an area, outside
+  the last two submeshes (walls, plain partial tiles and filler skin have
+  degenerate UVs: 310 components for the 311 tiles of the Mk1 cockpit cover);
+- the graph of neighbouring tiles is unfolded from the most exposed tile,
+  shortest path first, carrying the tangent frame from tile to tile by the
+  smallest rotation. Exact on developable hulls. Where a tile would land on
+  one already placed (a domed nose) it is left for another path, or starts a
+  new sheet packed beside the others: the chart cuts, it never overlaps;
+- each tile was placed from one neighbour only, so small errors add up along
+  the paths and two neighbours reached by different paths ended 10 to 20 % of
+  a tile apart: ghost outlines in staircase along those lines, seen in the
+  first in-game test. Sixty Gauss-Seidel passes then move every tile to the
+  mean of the places its neighbours give it, which spreads the misfit over a
+  dozen tiles. Snapping tiles to a fixed integer lattice was tried instead and
+  dropped: on a cone the tile lattice turns with the surface and the tiles
+  ended rotated in their cells;
+- tiles that still sit on each other (non-developable surface, branches of
+  the unfolding that meet badly) are shrunk in the chart around their own
+  centre, just enough to stop overlapping: each keeps its own outline at its
+  own edges, so no outline of one tile is drawn inside another any more.
+  Between linked neighbours the yardstick is the expected offset, taken along
+  its direction; between other tiles, the sum of their radii. Measured on six
+  of the mod's covers by counting the chart texels two tiles both claim: 11
+  to 24 times fewer on five of them (2.6 % -> 0.11 % on the Mk1 cockpit), 3
+  times fewer on the domed Mk3 nose with square tiles, where transition rows
+  of half tiles still sit on their neighbours. Tried with no measurable
+  gain: placing each tile at the mean of what all its placed neighbours say,
+  refusing a place too close to a neighbour, a wider guard between branches,
+  accounting for the twist between neighbours;
+- every vertex gets its tile's position plus its offset in that tile's frame;
+  non-tile geometry follows the nearest tile;
+- tile outlines (edges owned by a single triangle) are drawn into a base
+  texture with light joints at 51 texels per tile, like the SEP Starship, and
+  into a half-size seam map whose intensity is set to the SEP map's mean
+  density (0.045), so the validated gains carry over unchanged.
+
+The shader is untouched: the overlay of a tile mesh just renders the chart
+mesh with those two textures. Tiles belong to the decal part that laid them,
+not to the part they cover (where the mod hangs them in flight): the decal
+part's own `ModuleLosketBurn` burns them - its "Affected by", its dose, its
+preset (Tiles by default), its cleaning - through a rig built on its tile
+meshes only (`LosketOverlayRig.CreateForTiles`, list from
+`LosketTiledShield.CollectTiles`), while the burn rig of every other part
+skips tile meshes (`skipTiles`). Dust and exhaust rigs cover them like the
+rest of the part. The first time Losket takes a decal part over, it gets the
+Tiles preset and the game's current "Affected by" default: until then that
+setting did nothing on a decal part, so its saved value is only the default
+of the day it was placed. No rust streak is drawn on these tiles, the mod
+sheds real ones. `LosketTiledShield` is the bridge: reflection on one private
+member (the decal's list of tile meshes), failing soft with a log line, and
+the mod's own reentry look switched off after its `Update` (streak renderers
+by `forceRenderingOff`, tile tint reset to the fresh value, learnt
+from the mod whenever it shows a fresh tile). The `FX` in the overlay shader
+names makes the mod skip our overlays when it scans the hull to tile.
+Two things the rig sets differently on relief tiles under the Tiles pattern
+(`LosketOverlayRig.Apply`), both from the 2026-11-28 flight test:
+
+- no temper. The shader cuts the temper tint on tiles by `1 - tileDensity`,
+  which is only 0.32 on a tiled surface (0.045 x `LOSKET_SEAM_CAL` x 40), so
+  two thirds of it came through: a decal part whose peak skin temperature fell
+  in the straw band of the LUT (470-530 K) came out gold from edge to edge,
+  hotter neighbours veiled in grey, colder ones black. Probably worse on
+  these tiles than on painted ones: the mod renders them with `TU/Metallic`,
+  which leaves little diffuse under the tint (not measured). The veil also
+  ate the streaks: a faint deposit takes the temper
+  colour, not the deposit colour (measured white added by the streaks on a
+  gold part: 0.13 against 2.5 without the veil). `_PeakTemp` and
+  `_TemperGain` are both zeroed. Painted tiles (SEP Starship) still go
+  through the same two-thirds cut: left alone, their look was validated in
+  game with it;
+- leak cells in metres, longer streaks (`LosketTileChart.TileSizeFor`,
+  `StreakScale`). Counted in map texels the cells follow the tile size, and
+  the mod's tiles are 10 cm (some 3 cm) where the SEP hexagons are 30: leaks
+  3 to 10 times narrower for streaks still 50 cm long, read by the shader's
+  16-step march at a step as wide as the leak itself, which showed as fern
+  patterns. Now 28 cm cells at the default slider whatever the tile, streaks
+  1.5 times longer. Against the previous setting, mean of eight seeds with
+  the real shader: 1.4 to 1.5 times more white overall on the Mk2 and Mk3
+  covers (1.7 to 2 seen close up), 1.15 on the small Mk1 cover, 1.35 to 1.4
+  with the flight 13 shield. The share of
+  leaking joints is too blunt a knob for this (1.25 times more leaks: 1.7
+  times more white again).
+
+A shield of 13 000 tiles no longer fits the 4096 chart at 51 texels per tile
+(26 in the first in-game test): `TileSizeFor` converts through the chart's
+own texel density. The log line of each chart gives
+its tile count, sheets, misfit before and after the passes, how many tiles
+were shrunk by more than 5 % (and the most), size and build time. The misfit
+figures only count pairs still linked, so they do not compare across
+versions of the unfolding: count overlapping texels instead. KSP's `GameEvents` reject static handlers (`EvtDelegate` reads
+`evt.Target`): the scene-change hook is an instance.
+Checked off-game by running `LosketTileChart` in Unity batch mode on the
+mod's own cover meshes, with the real overlay shader:
+`docs/images/tuiles-en-relief.png` (hexagons, squares).

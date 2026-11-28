@@ -177,9 +177,24 @@ namespace Losket
 		[KSPField(isPersistant = true)] public string lastVariant = "";
 		[KSPField(isPersistant = true)] public bool lastVariantMetal;
 
+		// --- Piece "tuiles" de Procedural Tiled Heatshield (LosketTiledShield) ---
+		// Passe a TiledShieldSetup une fois que la piece a recu ses reglages
+		// par defaut (preregle Tuiles, "Affecte par" de la partie) : les choix
+		// du joueur ne sont plus touches ensuite. Reste a zero tant que le
+		// reglage est decoche, pour s'appliquer s'il le recoche.
+		[KSPField(isPersistant = true)] public int tiledShieldSetup;
+		private const int TiledShieldSetup = 1;
+
+		/// <summary>Module "tuiles" du mod sur cette piece, null sur toutes les
+		/// autres, et ce qu'on retient de lui pour remplacer sa brulure.</summary>
+		private PartModule tiledDecal;
+		private LosketTiledShield.DecalState tiledState;
+
 		private LosketOverlayRig rig;
 		private Shader shader;
-		private bool editorPreview;
+		/// <summary>Etat de l'apercu (LosketPreview, commun a tout le vaisseau)
+		/// tel que le bouton du menu de cette piece l'annonce.</summary>
+		private bool previewLabelled;
 		private ModulePartVariants variants;
 
 		// Voisins directs (parent + enfants) porteurs du module, pour lisser la
@@ -399,9 +414,29 @@ namespace Losket
 				affectedBy = LosketSettings.DefaultAffectedKey();
 			}
 
-			shader = LosketBootstrap.ShadersLoaded
-				? LosketBootstrap.GetShader("Losket/BurnOverlay")
-				: null;
+			// Piece "tuiles" de Procedural Tiled Heatshield. La premiere fois que
+			// Losket la prend en charge, elle recoit ses reglages par defaut :
+			//  - le preregle Tuiles, si elle en est encore au preregle d'origine
+			//    (un autre choix deja fait par le joueur est garde) ;
+			//  - le "Affecte par" de la partie, comme une piece que l'on vient de
+			//    poser. Jusque-la ce reglage ne faisait rien sur une piece
+			//    "tuiles" (en vol elle ne porte aucun maillage a elle) : sa valeur
+			//    n'est que le defaut du jour ou elle a ete posee, souvent
+			//    "Poussiere" chez qui avait coupe la brulure pour laisser faire
+			//    le mod. Sans cette remise a jour, ses tuiles ne bruleraient pas.
+			tiledDecal = LosketTiledShield.DecalOf(part);
+			if (tiledDecal != null) {
+				tiledState = new LosketTiledShield.DecalState();
+				if (tiledShieldSetup < TiledShieldSetup && LosketTiledShield.Active) {
+					tiledShieldSetup = TiledShieldSetup;
+					if (presetName == LosketKeys.PresetSoot) {
+						ApplyPreset(LosketKeys.PresetTiles);
+					}
+					affectedBy = LosketSettings.DefaultAffectedKey();
+				}
+			}
+
+			shader = LosketOverlayRig.FindForwardShader();
 
 			// Le diagnostic de rendu suit l'option "Curseurs de developpement".
 			var settings = LosketSettings.Instance;
@@ -469,8 +504,9 @@ namespace Losket
 					GameEvents.onEditorVariantApplied.Add(OnVariantApplied);
 				}
 
-				Events["ToggleEditorPreview"].guiName =
-					Localizer.Format("#LOC_Losket_PreviewShow");
+				previewLabelled = LosketPreview.Active;
+				Events["ToggleEditorPreview"].guiName = Localizer.Format(previewLabelled
+					? "#LOC_Losket_PreviewHide" : "#LOC_Losket_PreviewShow");
 			}
 		}
 
@@ -568,12 +604,20 @@ namespace Losket
 			if (isMetal == wasMetal) {
 				return;
 			}
+			// Un preregle du joueur est un choix a garder, sauf s'il n'est la
+			// que parce que c'est le preregle par defaut des reglages.
+			var fallback = LosketSettings.DefaultPresetKey();
 			bool deliberate = presetName == LosketKeys.PresetCustom
-				|| LosketKeys.IsUserPreset(presetName);
+				|| (LosketKeys.IsUserPreset(presetName) && presetName != fallback);
 			if (isMetal && !deliberate && presetName != LosketKeys.PresetMetal) {
 				ApplyPreset(LosketKeys.PresetMetal);
 			} else if (!isMetal && presetName == LosketKeys.PresetMetal) {
-				ApplyPreset(LosketKeys.PresetSoot);
+				// Retour au preregle par defaut des reglages (Suie d'origine) ;
+				// s'il est lui-meme Metal, la piece n'a pas a changer.
+				if (fallback == LosketKeys.PresetMetal) {
+					return;
+				}
+				ApplyPreset(fallback);
 			} else {
 				return;
 			}
@@ -598,6 +642,40 @@ namespace Losket
 				presetName = LosketKeys.PresetCustom;
 			}
 			MonoUtilities.RefreshPartContextWindow(part);
+		}
+
+		/// <summary>Vrai si les reglages de cette piece viennent d'un fichier
+		/// (vaisseau, sous-assemblage, sauvegarde) et non de la liste des
+		/// pieces. Non enregistre, et Unity ne le recopie pas sur une copie.</summary>
+		private bool loadedFromFile;
+
+		public override void OnLoad(ConfigNode node)
+		{
+			base.OnLoad(node);
+			// Le noeud du prefab ne porte que le nom du module ; celui d'une
+			// piece enregistree porte ses champs persistants.
+			if (node.HasValue("presetName")) {
+				loadedFromFile = true;
+			}
+		}
+
+		/// <summary>
+		/// Preregle par defaut des reglages (LosketSettings.defaultPreset) pour
+		/// une piece que le joueur vient de sortir de la liste. Sans effet sur
+		/// une piece chargee depuis un fichier, qui garde le sien, ni sur une
+		/// piece "tuiles" de Procedural Tiled Heatshield, dont le defaut est le
+		/// preregle Tuiles (OnStart).
+		/// </summary>
+		public void ApplyDefaultPreset()
+		{
+			if (loadedFromFile ||
+			    (LosketTiledShield.Active && LosketTiledShield.DecalOf(part) != null)) {
+				return;
+			}
+			var key = LosketSettings.DefaultPresetKey();
+			if (key != presetName) {
+				ApplyPreset(key);
+			}
 		}
 
 		/// <summary>Applique un preregle livre avec le mod, ou un preregle
@@ -743,32 +821,14 @@ namespace Losket
 			}
 		}
 
+		/// <summary>Allume ou eteint l'apercu de la brulure. Il est commun a
+		/// tout le vaisseau et s'ouvre avec sa fenetre de reglages (direction
+		/// du vent, brulure, temperature) : voir LosketPreview.</summary>
 		[KSPEvent(guiActiveEditor = true, guiName = "#LOC_Losket_PreviewShow",
 			groupName = Group, groupDisplayName = GroupTitle)]
 		public void ToggleEditorPreview()
 		{
-			editorPreview = !editorPreview;
-			Events["ToggleEditorPreview"].guiName = Localizer.Format(editorPreview
-				? "#LOC_Losket_PreviewHide"
-				: "#LOC_Losket_PreviewShow");
-			if (!editorPreview && rig != null) {
-				rig.Destroy();
-				rig = null;
-			}
-		}
-
-		public bool EditorPreview
-		{
-			get { return editorPreview; }
-		}
-
-		/// <summary>Apercu allume ou eteint d'office, pour la fenetre
-		/// "Vaisseau entier" qui le commande sur toutes les pieces a la fois.</summary>
-		public void SetEditorPreview(bool on)
-		{
-			if (editorPreview != on) {
-				ToggleEditorPreview();
-			}
+			LosketPreview.Toggle();
 		}
 
 		private void FixedUpdate()
@@ -869,8 +929,21 @@ namespace Losket
 
 		private void LateUpdate()
 		{
+			// Piece "tuiles" de Procedural Tiled Heatshield : on passe apres
+			// l'Update du mod pour couper sa brulure, ou la lui rendre si le
+			// reglage vient d'etre decoche.
+			if (tiledDecal != null) {
+				LosketTiledShield.Drive(tiledDecal, tiledState, LosketTiledShield.Active);
+			}
+
 			if (HighLogic.LoadedSceneIsEditor) {
 				UpdateShieldField();
+				// Le bouton de chaque piece suit l'etat commun de l'apercu.
+				if (previewLabelled != LosketPreview.Active) {
+					previewLabelled = LosketPreview.Active;
+					Events["ToggleEditorPreview"].guiName = Localizer.Format(previewLabelled
+						? "#LOC_Losket_PreviewHide" : "#LOC_Losket_PreviewShow");
+				}
 				EditorPreviewUpdate();
 				return;
 			}
@@ -883,7 +956,10 @@ namespace Losket
 			burnDisplay = mag;
 			UpdateCleanButton();
 
-			if (!BurnEnabled || mag < 0.02f) {
+			// Reglage "tuiles de Procedural Tiled Heatshield" decoche : la
+			// brulure de ces tuiles est rendue au mod, la notre ne s'y dessine
+			// pas.
+			if (!BurnEnabled || mag < 0.02f || (DrivesTiles && !LosketTiledShield.Active)) {
 				if (rig != null) {
 					rig.Destroy();
 					rig = null;
@@ -902,9 +978,8 @@ namespace Losket
 			// overlays partis sur des panneaux largues ne sont plus sous la
 			// piece : ils survivent et emportent leurs marques.
 			if (rig == null ||
-			    ((Time.frameCount + (GetInstanceID() & 0xFF)) % 60 == 0 && rig.IsStale(part))) {
-				rig = LosketOverlayRig.Create(part, shader,
-					part.partInfo.name + "#" + GetInstanceID() + " (vol)");
+			    ((Time.frameCount + (GetInstanceID() & 0xFF)) % 60 == 0 && RigIsStale())) {
+				rig = NewRig(" (vol)");
 			}
 
 			// Direction moyenne du flux. Sa longueur relative mesure la
@@ -979,28 +1054,88 @@ namespace Losket
 			return 0.4f * peakSkinTemp + 0.6f * (sum / n);
 		}
 
-		/// <summary>Apercu editeur : brulure representative avec le style courant.</summary>
+		/// <summary>
+		/// Apercu editeur : la piece telle qu'elle sortirait de la rentree reglee
+		/// dans la fenetre d'apercu (LosketPreview), avec son style courant. Rien
+		/// sur une piece que la brulure ne concerne pas ("Affecte par") : l'apercu
+		/// montre ce que le vol donnerait. Ni sur des tuiles rendues a Procedural
+		/// Tiled Heatshield (reglage decoche).
+		/// </summary>
 		private void EditorPreviewUpdate()
 		{
-			if (!editorPreview || shader == null) {
+			if (!LosketPreview.Active || shader == null || !BurnEnabled ||
+			    (DrivesTiles && !LosketTiledShield.Active)) {
+				if (rig != null) {
+					rig.Destroy();
+					rig = null;
+				}
 				return;
 			}
 			// Meme recensement qu'en vol : une coiffe redessinee dans l'editeur
 			// regenere ses panneaux, l'apercu doit suivre.
 			if (rig == null ||
-			    ((Time.frameCount + (GetInstanceID() & 0xFF)) % 60 == 0 && rig.IsStale(part))) {
-				rig = LosketOverlayRig.Create(part, shader,
-					part.partInfo.name + "#" + GetInstanceID() + " (apercu)");
+			    ((Time.frameCount + (GetInstanceID() & 0xFF)) % 60 == 0 && RigIsStale())) {
+				rig = NewRig(" (apercu)");
 			}
 
 			var p = StyleParams();
-			p.WorldFlowDir = part.transform.TransformDirection(Vector3.down);
-			p.BurnMag = 0.65f;
-			p.PeakTemp = 0.8f;
+			// Repere du motif et fenetre du gradient : ceux du vaisseau entier,
+			// comme en vol (EnsurePatternFrame, RecomputePatternWindow), pour que
+			// le motif et le degrade passent d'une piece a l'autre. Rien n'est
+			// enregistre : le vol capturera les siens.
+			var root = LosketPreview.Root;
+			if (root != null) {
+				p.PartToPattern = Matrix4x4.TRS(
+					root.InverseTransformPoint(part.transform.position),
+					Quaternion.Inverse(root.rotation) * part.transform.rotation, Vector3.one);
+				float min, range;
+				if (LosketPreview.PatternWindow(out min, out range)) {
+					p.UsePatternWindow = true;
+					p.PatternWindowMin = min;
+					p.PatternWindowRange = range;
+				}
+			}
+			p.WorldFlowDir = LosketPreview.Direction(root != null ? root : part.transform);
+			p.BurnMag = LosketPreview.Burn;
+			p.PeakTemp = Mathf.Clamp01((LosketPreview.Temperature - temperMin) / (temperMax - temperMin));
 			p.TemperGain = temperIntensity;
-			p.Wrap = 1.5f;
-			p.DirPower = 1.2f;
+			// Les formules du vol, ou la stabilite se mesure sur la direction
+			// accumulee.
+			p.Wrap = Mathf.Lerp(2f, 1.3f, LosketPreview.Stability);
+			p.DirPower = Mathf.Lerp(0.5f, 1.5f, LosketPreview.Stability);
 			rig.Apply(p);
+		}
+
+		// --- Rig de la piece, ou de ses tuiles ---
+		// Une piece "tuiles" de Procedural Tiled Heatshield ne porte pas de
+		// maillage a elle : son rig couvre les maillages de tuiles qu'elle a
+		// poses, ou que le mod les ait accroches (LosketOverlayRig.CreateForTiles).
+
+		private static readonly System.Collections.Generic.List<Renderer> tileScratch =
+			new System.Collections.Generic.List<Renderer>();
+
+		private bool DrivesTiles
+		{
+			get { return tiledDecal != null && LosketTiledShield.DecalDriven; }
+		}
+
+		private bool RigIsStale()
+		{
+			if (!DrivesTiles) {
+				return rig.IsStale(part);
+			}
+			LosketTiledShield.CollectTiles(tiledDecal, tileScratch);
+			return rig.IsStale(tileScratch);
+		}
+
+		private LosketOverlayRig NewRig(string suffix)
+		{
+			var id = part.partInfo.name + "#" + GetInstanceID() + suffix;
+			if (!DrivesTiles) {
+				return LosketOverlayRig.Create(part, shader, id);
+			}
+			LosketTiledShield.CollectTiles(tiledDecal, tileScratch);
+			return LosketOverlayRig.CreateForTiles(part, tileScratch, shader, id);
 		}
 
 		/// <summary>Parametres visuels issus du style persistant de la piece.</summary>
