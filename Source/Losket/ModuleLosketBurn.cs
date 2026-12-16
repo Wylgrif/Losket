@@ -73,6 +73,17 @@ namespace Losket
 		[KSPField(isPersistant = true)] public float patternWindowMin;
 		[KSPField(isPersistant = true)] public float patternWindowRange = -1f;
 
+		// Repere de coque d'un vaisseau de tuiles (LosketHull), en espace motif :
+		// il dit ou est le dos du nez, seul endroit ou l'inox garde un film
+		// d'oxyde visible. Mesure une fois, au premier rendu en vol, puis fige
+		// comme le reste : perdre ou larguer une piece ne deplace pas les
+		// marques. Rayon negatif = jamais mesure.
+
+		[KSPField(isPersistant = true)] public Vector3 hullTip = Vector3.zero;
+		[KSPField(isPersistant = true)] public Vector3 hullAxis = Vector3.up;
+		[KSPField(isPersistant = true)] public float hullRadius = -1f;
+		private int hullRetryFrame;
+
 		// --- Enveloppe de depot (pieces deployables, voir LosketEnvelope) ---
 
 		[KSPField(isPersistant = true)] public int envState;
@@ -105,6 +116,22 @@ namespace Losket
 			groupName = Group, groupDisplayName = GroupTitle),
 		 UI_ChooseOption]
 		public string tileShield = LosketKeys.ShieldFlight15;
+
+		/// <summary>Motif Tuiles : les maillages de la piece qui ne portent pas
+		/// de tuiles (inox nu) prennent le style du preregle Metal, ceux du
+		/// bouclier gardent le leur (BurnParams.MetalParts). Decoche : toute la
+		/// piece suit le style du bouclier, comme avant cette option. Vrai par
+		/// defaut, y compris pour les pieces deja posees : c'est ce que le
+		/// joueur attend d'un Starship. La ligne n'apparait dans le menu que
+		/// sous le motif Tuiles (UpdateShieldField) ; ce n'est pas un reglage
+		/// du style : aucun preregle ne la touche.</summary>
+		[KSPField(isPersistant = true, guiActiveEditor = false,
+			guiName = "#LOC_Losket_MetalParts",
+			groupName = Group, groupDisplayName = GroupTitle),
+		 UI_Toggle(enabledText = "#LOC_Losket_MetalParts_Metal",
+			disabledText = "#LOC_Losket_MetalParts_Shield",
+			affectSymCounterparts = UI_Scene.Editor)]
+		public bool tileMetalParts = true;
 
 		[KSPField(guiActive = true, guiName = "#LOC_Losket_BurnAccum", guiFormat = "P0",
 			groupName = Group, groupDisplayName = GroupTitle)]
@@ -230,6 +257,42 @@ namespace Losket
 			patternFrameSet = true;
 		}
 
+		/// <summary>Piece d'un vaisseau de tuiles : elle compte dans la mesure de
+		/// la coque (LosketHull). Pas une plaque de Procedural Tiled Heatshield,
+		/// posee sur une coque qui n'est pas la sienne.</summary>
+		internal bool CarriesTiles
+		{
+			get { return pattern > 1.5f && tiledDecal == null; }
+		}
+
+		/// <summary>Repere de coque mesure, et credible : une sauvegarde peut
+		/// porter une coque de plusieurs kilometres, prise sur un objet geant
+		/// accroche au vaisseau par un autre mod. Elle est alors remesuree.</summary>
+		private bool HullKnown
+		{
+			get { return hullRadius > 0f && hullRadius <= LosketHull.MaxSize; }
+		}
+
+		/// <summary>Mesure le repere de coque si ce n'est pas deja fait. Sans
+		/// coque trouvee, nouvel essai quelques secondes plus tard : les modules
+		/// des autres pieces peuvent ne pas etre encore prets.</summary>
+		private void EnsureHull()
+		{
+			if (HullKnown || !CarriesTiles || !patternFrameSet || vessel == null ||
+			    Time.frameCount < hullRetryFrame) {
+				return;
+			}
+			hullRetryFrame = Time.frameCount + 240;
+			var hull = LosketHull.Measure(vessel.parts);
+			if (!hull.Known) {
+				return;
+			}
+			hull = hull.In(PatternMatrix * part.transform.worldToLocalMatrix);
+			hullTip = hull.Tip;
+			hullAxis = hull.Axis;
+			hullRadius = hull.Radius;
+		}
+
 		public bool BurnEnabled
 		{
 			get {
@@ -254,6 +317,7 @@ namespace Losket
 			dirAccum = Vector3.zero;
 			patternWindowMin = 0f;
 			patternWindowRange = -1f;
+			hullRadius = -1f;
 			envState = LosketEnvelope.None;
 			tileSeed = NewTileSeed();
 		}
@@ -489,6 +553,7 @@ namespace Losket
 					shield.onSymmetryFieldChanged = OnShieldChanged;
 				}
 				Fields["tileShield"].guiActiveEditor = presetName == LosketKeys.PresetTiles;
+				Fields["tileMetalParts"].guiActiveEditor = ShowMetalParts;
 
 				RefreshPresetChoices();
 				LosketUserPresets.Changed += RefreshPresetChoices;
@@ -538,11 +603,26 @@ namespace Losket
 		{
 			var field = Fields["tileShield"];
 			var show = presetName == LosketKeys.PresetTiles;
-			if (field == null || field.guiActiveEditor == show) {
+			// "Parties metalliques" suit le motif et non le preregle : elle
+			// vaut aussi pour un style Personnalise ou un preregle du joueur
+			// au motif Tuiles.
+			var metal = Fields["tileMetalParts"];
+			var showMetal = ShowMetalParts;
+			if (field == null || metal == null ||
+			    (field.guiActiveEditor == show && metal.guiActiveEditor == showMetal)) {
 				return;
 			}
 			field.guiActiveEditor = show;
+			metal.guiActiveEditor = showMetal;
 			MonoUtilities.RefreshPartContextWindow(part);
+		}
+
+		/// <summary>La ligne "Parties metalliques" a un sens : motif Tuiles,
+		/// sur une piece qui porte ses propres maillages. Une piece "tuiles"
+		/// de Procedural Tiled Heatshield n'a que des tuiles.</summary>
+		private bool ShowMetalParts
+		{
+			get { return CarriesTiles; }
 		}
 
 		// --- Suivi de la variante de piece ---
@@ -715,10 +795,14 @@ namespace Losket
 					break;
 				case LosketKeys.PresetMetal:
 					// Gris clair, plus net, plein bleu de chauffe ; le metal reste
-					// poli sous sa brulure.
-					sootR = 0.35f; sootG = 0.35f; sootB = 0.36f;
-					temperIntensity = 1f; sharpness = 2.5f; streak = 1.5f;
-					noiseScale = 4f; pattern = 0f; bleach = 0.15f; matte = false;
+					// poli sous sa brulure. Valeurs dans BurnParams : elles servent
+					// aussi aux parties metalliques d'une piece au motif Tuiles.
+					sootR = BurnParams.MetalSootR; sootG = BurnParams.MetalSootG;
+					sootB = BurnParams.MetalSootB;
+					temperIntensity = BurnParams.MetalTemper;
+					sharpness = BurnParams.MetalSharpness; streak = BurnParams.MetalStreak;
+					noiseScale = BurnParams.MetalNoiseScale; pattern = 0f;
+					bleach = BurnParams.MetalBleach; matte = false;
 					break;
 				case LosketKeys.PresetStreaks:
 					// Trainees blanchies type Starship.
@@ -791,7 +875,9 @@ namespace Losket
 				" peak=" + peakSkinTemp.ToString("0") + "K" +
 				" dirStrength=" + (dose > 0f ? (dirAccum.magnitude / dose).ToString("0.00") : "n/a") +
 				" fenetre=[" + patternWindowMin.ToString("0.0") + ", +" +
-				patternWindowRange.ToString("0.0") + "]");
+				patternWindowRange.ToString("0.0") + "]" +
+				(HullKnown ? " coque=pointe " + hullTip.ToString("0.0") + " axe " +
+					hullAxis.ToString("0.00") + " rayon " + hullRadius.ToString("0.00") : ""));
 			if (exhaustModule != null) {
 				LosketBootstrap.Log("  " + exhaustModule.Describe());
 			}
@@ -885,6 +971,9 @@ namespace Losket
 		}
 
 		private int windowTick;
+		/// <summary>Editeur : 1 si la piece porte un module de deploiement
+		/// (LosketStowage), 0 sinon, -1 tant que ce n'est pas regarde.</summary>
+		private int previewDeployable = -1;
 
 		/// <summary>
 		/// Projette toutes les pieces du vaisseau sur l'axe du flux, dans
@@ -998,8 +1087,17 @@ namespace Losket
 				p.PatternWindowMin = patternWindowMin;
 				p.PatternWindowRange = patternWindowRange;
 			}
+			EnsureHull();
+			p.Hull = new LosketHull {
+				Known = HullKnown, Tip = hullTip, Axis = hullAxis, Radius = hullRadius,
+			};
 			p.WorldFlowDir = part.transform.TransformDirection(flowPart);
 			p.BurnMag = mag;
+			// Marques collees a la surface des maillages animes (portes de
+			// soute, gouvernes, train) : calculees dans la pose du modele. Sauf
+			// sur un deployable qui a brule deploye : sa pose du modele, repliee,
+			// n'est pas celle ou il a recu son depot.
+			p.FreezePose = stowage == null || envState == LosketEnvelope.Stowed;
 			if (envState == LosketEnvelope.Stowed) {
 				p.UseEnvelope = true;
 				p.EnvelopeMin = envMin;
@@ -1094,9 +1192,18 @@ namespace Losket
 					p.PatternWindowMin = min;
 					p.PatternWindowRange = range;
 				}
+				if (CarriesTiles) {
+					p.Hull = LosketPreview.Hull();
+				}
 			}
 			p.WorldFlowDir = LosketPreview.Direction(root != null ? root : part.transform);
 			p.BurnMag = LosketPreview.Burn;
+			// Comme en vol : pose du modele pour les maillages animes, sauf sur
+			// un deployable, que l'apercu montre tel qu'il est pose.
+			if (previewDeployable < 0) {
+				previewDeployable = LosketStowage.For(part) != null ? 1 : 0;
+			}
+			p.FreezePose = previewDeployable == 0;
 			p.PeakTemp = Mathf.Clamp01((LosketPreview.Temperature - temperMin) / (temperMax - temperMin));
 			p.TemperGain = temperIntensity;
 			// Les formules du vol, ou la stabilite se mesure sur la direction
@@ -1157,6 +1264,7 @@ namespace Losket
 			p.TileEdgeWear = tileEdgeWear;
 			p.TileStyle = tileStyle;
 			p.TileSeed = tileSeed;
+			p.MetalParts = tileMetalParts;
 			return p;
 		}
 

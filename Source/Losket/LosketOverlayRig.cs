@@ -120,6 +120,62 @@ namespace Losket
 		/// la piece, 0 = tirages d'origine.</summary>
 		public float TileSeed;
 
+		/// <summary>
+		/// Vrai : le depot est calcule dans la POSE DE REFERENCE des maillages
+		/// animes de la piece (celle du modele : portes fermees, gouvernes au
+		/// neutre), pas dans leur pose du moment. Les marques restent alors
+		/// collees a la surface quand elle bouge. Sans cela une porte de soute
+		/// qui s'ouvre change de place et d'orientation dans le calcul : elle
+		/// ressort propre, et se resalit en se refermant. Voir
+		/// LosketOverlayRig.FindRestPose.
+		/// </summary>
+		public bool FreezePose;
+
+		/// <summary>
+		/// Motif Tuiles : vrai si les maillages de la piece qui ne portent pas
+		/// de tuiles (l'inox nu d'un Starship : flanc sous le vent, dos des
+		/// volets, charnieres) prennent le style du preregle Metal au lieu de
+		/// celui du bouclier. Le tri se fait par maillage, dans le rig
+		/// (LosketOverlayRig.SurfaceKind) ; sans effet hors du motif Tuiles.
+		/// </summary>
+		public bool MetalParts;
+
+		/// <summary>
+		/// Motif Tuiles : pointe, axe et rayon de la coque en espace MOTIF (voir
+		/// LosketHull). Place le film d'oxyde de l'inox sur le dos du nez
+		/// (LeeFilm dans le shader). Inconnu : pas de film.
+		/// </summary>
+		public LosketHull Hull;
+
+		// Style du preregle Metal : gris clair, plus net, plein bleu de chauffe,
+		// et le metal reste poli sous sa brulure. Une seule source pour le
+		// preregle (ModuleLosketBurn.ApplyPreset) et pour les parties
+		// metalliques d'une piece au motif Tuiles (AsMetal).
+		public const float MetalSootR = 0.35f;
+		public const float MetalSootG = 0.35f;
+		public const float MetalSootB = 0.36f;
+		public const float MetalTemper = 1f;
+		public const float MetalSharpness = 2.5f;
+		public const float MetalStreak = 1.5f;
+		public const float MetalNoiseScale = 4f;
+		public const float MetalBleach = 0.15f;
+
+		/// <summary>Les memes parametres (dose, direction, temperature,
+		/// reperes), dans le style du preregle Metal.</summary>
+		public BurnParams AsMetal()
+		{
+			var m = this;
+			m.DepositColor = new Color(MetalSootR, MetalSootG, MetalSootB);
+			m.TemperGain = MetalTemper;
+			m.Sharpness = MetalSharpness;
+			m.Streak = MetalStreak;
+			m.NoiseScale = MetalNoiseScale;
+			m.Pattern = 0f;
+			m.Bleach = MetalBleach;
+			m.Matte = 0f;
+			return m;
+		}
+
 		/// <summary>Valeurs par defaut raisonnables pour l'accumulation en vol.</summary>
 		public static BurnParams Defaults()
 		{
@@ -247,6 +303,52 @@ namespace Losket
 		private readonly List<MeshFilter> filters = new List<MeshFilter>();
 		private bool skipTiles;
 
+		// Motif Tuiles, option "Parties metalliques" (BurnParams.MetalParts) :
+		// nature de la surface de chaque overlay, bouclier ou metal nu, et la
+		// texture de base pour laquelle elle a ete etablie (une variante de
+		// piece peut la changer). Inconnue tant que la carte de joints de
+		// cette texture n'est pas cuite.
+		// SurfaceTiles : bouclier reconnu a son nom (NamedShield). On sait alors
+		// que tout le maillage est de la ceramique, meme la ou ses joints sont
+		// trop pales pour la carte : il ne recoit aucun revenu (Apply).
+		private const int SurfaceUnknown = 0;
+		private const int SurfaceShield = 1;
+		private const int SurfaceMetal = 2;
+		private const int SurfaceTiles = 3;
+		private readonly List<int> surfaceKinds = new List<int>();
+		private readonly List<Texture> surfaceTextures = new List<Texture>();
+
+		/// <summary>Part de surface tuilee a partir de laquelle un maillage est
+		/// du bouclier. Mesure sur les 902 maillages des pieces de vaisseau du
+		/// Starship SEP (2026-12-12, cartes de joints a pleine resolution) :
+		/// 1,00 sur 72 des 76 maillages de tuiles (les quatre autres ont des
+		/// joints trop pales, voir NamedShield) ; 0 sur la plupart des
+		/// maillages d'inox, jusqu'a 0,47 sur ceux que couvrent des lignes de
+		/// soudure (volets des prototypes), 0,59 sur un maillage fait de ces
+		/// seules lignes. Entre les deux, seuls les boucliers des moteurs
+		/// (0,78 a 0,86).</summary>
+		private const float ShieldShare = 0.65f;
+
+		/// <summary>Biais de profondeur de l'inox nu d'une piece de tuiles, en
+		/// metres : l'overlay est tire vers la camera de cette distance fixe,
+		/// a la place du biais de pente des autres overlays (_ZSlope, _DepthPull
+		/// dans le shader). La coque d'inox de SEP court entiere sous ses
+		/// tuiles, 2,4 cm plus bas (1,7 cm sous la couche d'ablatif). Le biais
+		/// de pente vaut la variation de profondeur sur un pixel : des 40 m de
+		/// recul il depassait cet ecart, et le depot de l'inox, gris clair et
+		/// bleu en style Metal, passait devant le bouclier ("bleu pale cote
+		/// tuiles quand on dezoome", lignes irisees sur les tuiles du nez :
+		/// retour du joueur du 2026-12-12). Mesure sur le GPU, hors jeu : inox
+		/// cache visible sur 46 a 89 % des tuiles entre 40 m et 6 km avec le
+		/// biais de pente, 0 % avec 3 mm fixes, sans scintillement de l'overlay
+		/// sur son propre maillage (rendu avant et differe).</summary>
+		private const float MetalDepthPull = 0.003f;
+
+		/// <summary>Part tuilee par couple maillage / texture (identifiants
+		/// d'instance), mesuree une fois : les maillages et les textures des
+		/// pieces vivent toute la partie, et un rig se refait souvent.</summary>
+		private static readonly Dictionary<long, float> tiledShares = new Dictionary<long, float>();
+
 		/// <summary>Carte de joints par texture de base, pour le motif Tuiles :
 		/// detecteur de lignes cuit une fois par texture (Losket/SeamMap) dans
 		/// une RenderTexture avec mipmaps, partagee par toutes les pieces qui
@@ -273,6 +375,14 @@ namespace Losket
 		private readonly string overlayName;
 		private Transform partTransform;
 
+		/// <summary>Pose de reference de chaque overlay (FindRestPose) : le
+		/// noeud de premier niveau de la piece qui porte le maillage, null si
+		/// la pose n'est pas connue, et la place du maillage sous ce noeud
+		/// dans le modele d'origine.</summary>
+		private readonly List<Transform> restTops = new List<Transform>();
+		private readonly List<Matrix4x4> restPoses = new List<Matrix4x4>();
+		private static readonly List<Transform> pathScratch = new List<Transform>();
+
 		// Tuile manquante de la coulure de rouille (motif Tuiles, type vol 15),
 		// tiree sur le maillage : voir LosketRustSource. rustIndex = rang de
 		// l'overlay qui la porte (-1 : aucun triangle tuile), position et
@@ -281,6 +391,9 @@ namespace Losket
 		// "tuiles cassees" : la coulure apparait quand on monte le curseur.
 		private bool rustResolved;
 		private float rustSeed;
+		/// <summary>Etat de l'option "Parties metalliques" au dernier tirage :
+		/// elle retire du tirage les maillages rendus en metal.</summary>
+		private bool rustMetalParts;
 		private int rustIndex = -1;
 		private int rustRetryFrame;
 		private Vector3 rustPosObj;
@@ -424,8 +537,66 @@ namespace Losket
 				if (source.GetComponentInParent<Part>() != part) {
 					continue;
 				}
+				// Interieur (IVA) vu a travers les hublots. ShineFix 2 copie la
+				// cabine SOUS la piece (objet "ShineFixInteriorRoot", couche 0,
+				// sans InternalModel) avec un shader qui ne la dessine que dans
+				// l'ouverture des hublots, et l'allume ou l'eteint selon la
+				// camera. Ce n'est pas la coque : recouverte sans cette decoupe,
+				// la cabine sortait de la piece en formes fantomes (tunnel
+				// d'ecoutille, cone au-dessus d'un sas), et chaque bascule
+				// rendait le rig perime — 5 <-> 43 overlays sur une capsule,
+				// 3 <-> 271 sur le cockpit M3X Shovel, reconstruits a chaque fois.
+				if (IsInterior(source)) {
+					continue;
+				}
 				result.Add(source);
 			}
+		}
+
+		/// <summary>Couche Unity de l'espace interieur de KSP (IVA).</summary>
+		private const int InternalSpaceLayer = 20;
+
+		private static readonly List<Material> materialScratch = new List<Material>();
+
+		/// <summary>
+		/// Debuts de noms des shaders qui ne dessinent un interieur qu'a
+		/// travers les hublots (ShineFix 2 : InteriorClip, InteriorTransparent,
+		/// WindowCrew, WindowDepth). Leur verre et leur coque (ShineFix/Glass,
+		/// ShineFix/DeferredHull) restent des surfaces de la piece.
+		/// </summary>
+		private static readonly string[] InteriorShaderPrefixes = {
+			"ShineFix/Interior",
+			"ShineFix/Window",
+		};
+
+		/// <summary>
+		/// Vrai si le renderer appartient a un interieur : porte par un
+		/// InternalModel ou un InternalProp de KSP, rendu dans la couche de
+		/// l'espace interieur, ou peint par un shader d'interieur decoupe aux
+		/// hublots (copie de cabine de ShineFix, accrochee a la piece).
+		/// </summary>
+		private static bool IsInterior(Renderer source)
+		{
+			if (source.gameObject.layer == InternalSpaceLayer ||
+			    source.GetComponentInParent<InternalModel>() != null ||
+			    source.GetComponentInParent<InternalProp>() != null) {
+				return true;
+			}
+			// Sans allocation : le recensement repasse a chaque test de peremption.
+			source.GetSharedMaterials(materialScratch);
+			for (var i = 0; i < materialScratch.Count; i++) {
+				var m = materialScratch[i];
+				if (m == null || m.shader == null) {
+					continue;
+				}
+				var sn = m.shader.name;
+				for (var p = 0; p < InteriorShaderPrefixes.Length; p++) {
+					if (sn.StartsWith(InteriorShaderPrefixes[p], StringComparison.Ordinal)) {
+						return true;
+					}
+				}
+			}
+			return false;
 		}
 
 		private static readonly List<Renderer> censusScratch = new List<Renderer>();
@@ -454,7 +625,7 @@ namespace Losket
 		}
 
 		/// <summary>Maillage porte par un renderer eligible, null sinon.</summary>
-		private static Mesh SourceMesh(Renderer source)
+		internal static Mesh SourceMesh(Renderer source)
 		{
 			var skinned = source as SkinnedMeshRenderer;
 			if (skinned != null) {
@@ -462,6 +633,27 @@ namespace Losket
 			}
 			var filter = source.GetComponent<MeshFilter>();
 			return filter != null ? filter.sharedMesh : null;
+		}
+
+		/// <summary>Boite d'un renderer eligible en espace monde : centre et
+		/// trois demi-axes. Contrairement a Renderer.bounds, elle ne gonfle pas
+		/// quand la piece est tournee.</summary>
+		internal static bool WorldBox(Renderer source, out Vector3 centre,
+			out Vector3 x, out Vector3 y, out Vector3 z)
+		{
+			centre = x = y = z = Vector3.zero;
+			var mesh = SourceMesh(source);
+			if (mesh == null) {
+				return false;
+			}
+			var skinned = source as SkinnedMeshRenderer;
+			var box = skinned != null ? skinned.localBounds : mesh.bounds;
+			var toWorld = ObjectRoot(source).localToWorldMatrix;
+			centre = toWorld.MultiplyPoint3x4(box.center);
+			x = toWorld.MultiplyVector(new Vector3(box.extents.x, 0f, 0f));
+			y = toWorld.MultiplyVector(new Vector3(0f, box.extents.y, 0f));
+			z = toWorld.MultiplyVector(new Vector3(0f, 0f, box.extents.z));
+			return true;
 		}
 
 		/// <summary>
@@ -643,12 +835,127 @@ namespace Losket
 				var isTile = filter != null && LosketTiledShield.IsTileRenderer(source);
 				tileSources.Add(isTile);
 				filters.Add(filter);
+				surfaceKinds.Add(SurfaceUnknown);
+				surfaceTextures.Add(null);
+				Transform restTop;
+				Matrix4x4 restPose;
+				FindRestPose(part, source, mesh, out restTop, out restPose);
+				restTops.Add(restTop);
+				restPoses.Add(restPose);
 			}
 
 			FollowSortOrder(part);
 
 			LosketBootstrap.Log(ownerId + " : " + overlays.Count + " overlay(s)" +
 				(stale > 0 ? ", " + stale + " orphelin(s) purge(s)" : ""));
+		}
+
+		/// <summary>
+		/// Pose de reference d'un maillage : sa place dans le MODELE de la piece
+		/// (le prefab de KSP), relevee par rapport au noeud de premier niveau
+		/// qui le porte. Ce noeud, lui, est lu sur la piece vivante : il porte
+		/// l'echelle de la piece (TweakScale, miroir de symetrie), que le
+		/// prefab n'a pas.
+		///
+		/// Le maillage est retrouve dans le prefab par son chemin : a chaque
+		/// etage, le meme nom et le meme rang parmi les freres de ce nom. Le
+		/// resultat n'est garde que si l'objet trouve porte le meme maillage.
+		/// Faux, et la pose du moment sert comme avant, pour : un maillage
+		/// skinne (ses sommets arrivent deja deformes), un maillage ne en jeu
+		/// (coiffe procedurale, tuiles), un maillage accroche sous une autre
+		/// piece, ou un modele dont la hierarchie a ete remaniee.
+		/// </summary>
+		private bool FindRestPose(Part part, Renderer source, Mesh mesh,
+			out Transform top, out Matrix4x4 pose)
+		{
+			top = null;
+			pose = Matrix4x4.identity;
+			if (source is SkinnedMeshRenderer || part.partInfo == null) {
+				return false;
+			}
+			var prefab = part.partInfo.partPrefab;
+			if (prefab == null || ReferenceEquals(prefab, part)) {
+				return false;
+			}
+
+			// De la piece au maillage : pathScratch va du maillage vers la piece.
+			pathScratch.Clear();
+			var t = source.transform;
+			while (t != null && t != partTransform) {
+				pathScratch.Add(t);
+				t = t.parent;
+			}
+			if (t == null || pathScratch.Count == 0) {
+				return false;
+			}
+
+			var twin = prefab.transform;
+			Transform twinTop = null;
+			for (var i = pathScratch.Count - 1; i >= 0; i--) {
+				var live = pathScratch[i];
+				var parent = live.parent;
+				var rank = 0;
+				for (var k = 0; k < parent.childCount; k++) {
+					var c = parent.GetChild(k);
+					if (c == live) {
+						break;
+					}
+					if (c.name == live.name) {
+						rank++;
+					}
+				}
+				Transform found = null;
+				for (var k = 0; k < twin.childCount; k++) {
+					var c = twin.GetChild(k);
+					if (c.name != live.name) {
+						continue;
+					}
+					if (rank == 0) {
+						found = c;
+						break;
+					}
+					rank--;
+				}
+				if (found == null) {
+					return false;
+				}
+				twin = found;
+				if (twinTop == null) {
+					twinTop = found;
+				}
+			}
+			var twinFilter = twin.GetComponent<MeshFilter>();
+			if (twinFilter == null || !ReferenceEquals(twinFilter.sharedMesh, mesh)) {
+				return false;
+			}
+			top = pathScratch[pathScratch.Count - 1];
+			pose = twinTop.worldToLocalMatrix * twin.localToWorldMatrix;
+			pathScratch.Clear();
+			return true;
+		}
+
+		/// <summary>
+		/// Passage du repere objet de l'overlay i au repere de la piece, pour
+		/// le calcul du depot : dans la pose de reference si elle est demandee
+		/// et connue, dans la pose du moment sinon. current : la pose du
+		/// moment. moved : vrai si la pose de reference en differe (le
+		/// maillage a bouge depuis le modele).
+		/// </summary>
+		private Matrix4x4 DepositPose(int i, bool freeze, Matrix4x4 current, out bool moved)
+		{
+			moved = false;
+			var top = restTops[i];
+			if (!freeze || top == null) {
+				return current;
+			}
+			var rest = partTransform.worldToLocalMatrix * top.localToWorldMatrix * restPoses[i];
+			for (var k = 0; k < 16; k++) {
+				if (Mathf.Abs(rest[k] - current[k]) > 1e-4f) {
+					moved = true;
+					return rest;
+				}
+			}
+			return current;
 		}
 
 		/// <summary>Pousse les parametres vers tous les overlays de la piece.</summary>
@@ -673,6 +980,14 @@ namespace Losket
 				// fantome de poussiere flotter a sa place.
 				var src = sources[i];
 				var srcVisible = src != null && src.enabled;
+				// Dans l'editeur, KSP rend translucide la piece tenue a la
+				// souris (Part.SetOpacity) et la coque d'une soute survolee
+				// (ModuleSeeThroughObject). L'overlay, lui, restait plein : il
+				// rebouchait de son depot les trous d'une piece tramee ou
+				// fondue. Il se retire tant que sa source n'est pas opaque.
+				if (srcVisible && HighLogic.LoadedSceneIsEditor && SourceOpacity(src) < 0.999f) {
+					srcVisible = false;
+				}
 				var tile = tileSources[i];
 				if (r.enabled != srcVisible) {
 					r.enabled = srcVisible;
@@ -735,8 +1050,14 @@ namespace Losket
 				// voisines, fige quel que soit le vol, et sans surprise au
 				// docking : chaque vaisseau conserve le repere qu'il a capture,
 				// la seule couture est au port d'amarrage.
+				// Le depot, lui, se calcule dans la pose de reference du maillage
+				// (BurnParams.FreezePose) : il ne suit pas une porte qui s'ouvre.
+				// objToPart reste la pose du moment, pour l'enveloppe de depot,
+				// qui dit justement ce qui est sorti de sa boite.
 				var objToPart = partTransform.worldToLocalMatrix * ObjectRoot(r).localToWorldMatrix;
-				var objToPattern = p.PartToPattern * objToPart;
+				bool moved;
+				var depositToPart = DepositPose(i, p.FreezePose, objToPart, out moved);
+				var objToPattern = p.PartToPattern * depositToPart;
 				var dirPattern = p.PartToPattern.MultiplyVector(
 					partTransform.InverseTransformDirection(p.WorldFlowDir)).normalized;
 
@@ -778,8 +1099,25 @@ namespace Losket
 				}
 				spine.Normalize();
 
+				// Motif Tuiles, "Parties metalliques" : un maillage sans tuiles
+				// (inox nu) recoit le style du preregle Metal a la place de celui
+				// du bouclier. Tant que sa nature n'est pas connue (carte de
+				// joints a cuire), il garde le motif Tuiles, qui ne dessine rien
+				// sans carte : pas d'eclair d'un style puis de l'autre.
+				var kind = p.MetalParts && p.Pattern > 1.5f && !tile
+					? SurfaceKind(i, src, srcMat) : SurfaceUnknown;
+				var metal = kind == SurfaceMetal;
+				var style = metal ? p.AsMetal() : p;
+
 				m.SetMatrix("_ObjToPattern", objToPattern);
 				m.SetMatrix("_ObjToPart", objToPart);
+				// Normales du depot : celles de la pose de reference, ramenees en
+				// espace monde. Eteint quand le maillage n'a pas bouge : le shader
+				// garde alors sa normale de toujours.
+				m.SetFloat("_RestOn", moved ? 1f : 0f);
+				if (moved) {
+					m.SetMatrix("_WorldToRest", (partTransform.localToWorldMatrix * depositToPart).inverse);
+				}
 				m.SetVector("_EnvMin", new Vector4(p.EnvelopeMin.x, p.EnvelopeMin.y,
 					p.EnvelopeMin.z, p.UseEnvelope ? 1f : 0f));
 				m.SetVector("_EnvMax", p.EnvelopeMax);
@@ -801,27 +1139,42 @@ namespace Losket
 				// fondent vers la couleur du revenu et non vers celle du depot.
 				var ceramic = tile && p.Pattern > 1.5f;
 				m.SetFloat("_PeakTemp", ceramic ? 0f : p.PeakTemp);
-				m.SetFloat("_TemperGain", ceramic ? 0f : p.TemperGain);
+				// Bouclier reconnu a son nom : de la ceramique aussi, sans revenu.
+				// La temperature reste : elle teinte les coulures pales, comme
+				// sur les autres tuiles peintes.
+				m.SetFloat("_TemperGain", ceramic || kind == SurfaceTiles ? 0f : style.TemperGain);
+				// L'inox d'un vaisseau de tuiles n'a pas le revenu en aplats du
+				// preregle Metal, qui le couvrait de taches bleues, mais un film
+				// d'oxyde pale sur le dos du nez (LeeFilm dans le shader).
+				m.SetFloat("_LeeTemper", metal ? 1f : 0f);
+				m.SetVector("_HullTip", new Vector4(p.Hull.Tip.x, p.Hull.Tip.y, p.Hull.Tip.z,
+					Mathf.Max(p.Hull.Radius, 0.05f)));
+				m.SetVector("_HullAxis", new Vector4(p.Hull.Axis.x, p.Hull.Axis.y, p.Hull.Axis.z,
+					p.Hull.Known ? 1f : 0f));
+				// Et il ne doit pas transparaitre sous les tuiles qui le
+				// recouvrent : biais de profondeur a distance fixe (MetalDepthPull).
+				m.SetFloat("_ZSlope", metal ? 0f : -1f);
+				m.SetFloat("_DepthPull", metal ? MetalDepthPull : 0f);
 				m.SetFloat("_DirPower", p.DirPower);
 				m.SetFloat("_Spread", p.Spread);
 				m.SetFloat("_Wrap", p.Wrap);
 				m.SetFloat("_RingMask", p.RingMask);
-				m.SetFloat("_Sharpness", p.Sharpness);
-				m.SetFloat("_Streak", p.Streak);
-				m.SetFloat("_NoiseScale", p.NoiseScale);
-				m.SetFloat("_Pattern", p.Pattern);
-				m.SetFloat("_Bleach", p.Bleach);
-				m.SetColor("_SootColor", p.DepositColor);
+				m.SetFloat("_Sharpness", style.Sharpness);
+				m.SetFloat("_Streak", style.Streak);
+				m.SetFloat("_NoiseScale", style.NoiseScale);
+				m.SetFloat("_Pattern", style.Pattern);
+				m.SetFloat("_Bleach", style.Bleach);
+				m.SetColor("_SootColor", style.DepositColor);
 				m.SetFloat("_SootGain", p.SootGain);
 				m.SetFloat("_SpotCut", p.SpotCut);
 				m.SetFloat("_NoiseWarp", p.NoiseWarp);
-				m.SetFloat("_Matte", p.Matte);
+				m.SetFloat("_Matte", style.Matte);
 
 				// Motif Tuiles : carte de joints de la texture de base, cuite une
 				// fois par texture (SeamMapFor), seulement quand le motif est en
 				// service : la cuisson coute un blit, inutile pour la suie.
 				LosketTileChart chart = null;
-				if (p.Pattern > 1.5f && tile) {
+				if (style.Pattern > 1.5f && tile) {
 					// Tuiles en vraie geometrie : ni joints peints ni UV continus.
 					// La carte des tuiles fournit les deux (LosketTileChart) ;
 					// tant qu'elle n'est pas prete, le motif ne dessine rien.
@@ -835,7 +1188,7 @@ namespace Losket
 					m.SetFloat("_TileBaseLod", 1f);
 					m.SetTextureScale("_BaseTex", Vector2.one);
 					m.SetTextureOffset("_BaseTex", Vector2.zero);
-				} else if (p.Pattern > 1.5f) {
+				} else if (style.Pattern > 1.5f) {
 					var baseTexture = MainTextureOf(srcMat);
 					var seam = SeamMapFor(baseTexture);
 					m.SetTexture("_SeamMap", seam);
@@ -958,20 +1311,24 @@ namespace Losket
 			// et de temps en temps tant qu'aucune tuile n'a ete trouvee (des
 			// renderers peuvent s'allumer apres le premier passage).
 			if (rustResolved) {
-				if (rustSeed != p.TileSeed ||
+				if (rustSeed != p.TileSeed || rustMetalParts != p.MetalParts ||
 				    (rustIndex >= 0 && (overlays[rustIndex] == null || !SourceVisible(rustIndex))) ||
 				    (rustIndex < 0 && Time.frameCount - rustRetryFrame > 300)) {
 					rustResolved = false;
 				}
 			}
-			if (!rustResolved && !ResolveRust(p.TileSeed)) {
+			if (!rustResolved && !ResolveRust(p.TileSeed, p.MetalParts)) {
 				return;
 			}
 			if (rustIndex < 0 || rustDraw >= LosketRustSource.Chance(p.TileBroken, rustArea)) {
 				return;
 			}
-			var toPattern = p.PartToPattern * partTransform.worldToLocalMatrix *
-				ObjectRoot(overlays[rustIndex]).localToWorldMatrix;
+			// Meme pose que le depot (Apply), pour que la tuile manquante tombe
+			// la ou le shader la cherche.
+			bool moved;
+			var toPattern = p.PartToPattern * DepositPose(rustIndex, p.FreezePose,
+				partTransform.worldToLocalMatrix *
+				ObjectRoot(overlays[rustIndex]).localToWorldMatrix, out moved);
 			var q = toPattern.MultiplyPoint3x4(rustPosObj);
 			var n = toPattern.MultiplyVector(rustNormalObj).normalized;
 			pos = new Vector4(q.x, q.y, q.z, 1f);
@@ -986,7 +1343,7 @@ namespace Losket
 		/// sont ignores (leurs sommets ne sont pas dans le repere de l'objet),
 		/// comme ceux que Unity ne laisse pas lire.
 		/// </summary>
-		private bool ResolveRust(float seed)
+		private bool ResolveRust(float seed, bool metalParts)
 		{
 			var sampler = new LosketRustSource.Sampler(seed);
 			RenderTexture pickedSeam = null;
@@ -1012,6 +1369,13 @@ namespace Losket
 				if (!seamGrids.TryGetValue(baseTexture, out grid) || !LosketRustSource.AnyTiled(grid)) {
 					continue;
 				}
+				// Un maillage rendu en metal ne dessine pas le motif Tuiles : une
+				// tuile manquante tiree sur les quelques soudures que sa texture
+				// fait passer pour des joints ne se verrait pas, et priverait la
+				// piece de sa coulure.
+				if (metalParts && SurfaceKind(i, sources[i], srcMat) == SurfaceMetal) {
+					continue;
+				}
 				var mesh = SourceMesh(sources[i]);
 				if (mesh == null || !mesh.isReadable) {
 					continue;
@@ -1026,6 +1390,7 @@ namespace Losket
 			var pick = sampler.Result;
 			rustResolved = true;
 			rustSeed = seed;
+			rustMetalParts = metalParts;
 			rustRetryFrame = Time.frameCount;
 			rustIndex = pick.Found ? pick.Mesh : -1;
 			rustPosObj = pick.Position;
@@ -1067,7 +1432,133 @@ namespace Losket
 			return true;
 		}
 
+		/// <summary>
+		/// Nature de la surface que couvre l'overlay i : bouclier si les deux
+		/// tiers de son maillage tombent sur des tuiles de sa texture
+		/// (SurfaceShield), ou si son nom le dit (NamedShield, SurfaceTiles) ;
+		/// metal nu sinon. Inconnue tant que la
+		/// carte de joints de la texture reste a cuire (une par image) : on
+		/// reviendra a l'image suivante.
+		/// </summary>
+		private int SurfaceKind(int i, Renderer src, Material srcMat)
+		{
+			var baseTexture = MainTextureOf(srcMat);
+			var kind = surfaceKinds[i];
+			if (kind != SurfaceUnknown && ReferenceEquals(surfaceTextures[i], baseTexture)) {
+				return kind;
+			}
+			if (NamedShield(src, srcMat, baseTexture)) {
+				kind = SurfaceTiles;
+			} else if (baseTexture == null) {
+				// Pas de texture de base : pas de joints peints, donc pas de tuiles.
+				kind = SurfaceMetal;
+			} else {
+				if (SeamMapFor(baseTexture) == null) {
+					// Sans le shader de cuisson rien ne se distingue : tout
+					// reste bouclier, comme avant cette option.
+					return seamMapUnavailable ? SurfaceShield : SurfaceUnknown;
+				}
+				byte[] grid;
+				if (!seamGrids.TryGetValue(baseTexture, out grid) || grid == null) {
+					return SurfaceShield;
+				}
+				kind = TiledShareOf(src, srcMat, baseTexture, grid) >= ShieldShare
+					? SurfaceShield : SurfaceMetal;
+			}
+			surfaceKinds[i] = kind;
+			surfaceTextures[i] = baseTexture;
+			return kind;
+		}
+
+		/// <summary>
+		/// Vrai si le maillage, son materiau ou sa texture de base s'appelle
+		/// "tuile" (ShieldWord). Second indice, pour les boucliers dont les
+		/// joints sont peints trop pale pour le detecteur : la face tuilee des
+		/// volets arriere du Starship SEP Block 2 (maillage AFT_Flap_Tiled,
+		/// texture ..._AFT_FLAP_TILED_BASE) n'a que 14 % de sa surface sur des
+		/// joints lus, moins que le dos d'inox de certains volets (16 a 27 %).
+		/// Ce sont les noms internes du modele, jamais un titre traduit ; de
+		/// la texture on ne garde que le nom de fichier, pas le dossier du mod.
+		/// Un nom trompeur ne fait que rendre a la surface le style du
+		/// bouclier, celui que toute la piece avait avant cette option.
+		/// </summary>
+		private static bool NamedShield(Renderer src, Material srcMat, Texture baseTexture)
+		{
+			if (HasShieldWord(src.name) || (srcMat != null && HasShieldWord(srcMat.name))) {
+				return true;
+			}
+			if (baseTexture == null || baseTexture.name == null) {
+				return false;
+			}
+			var file = baseTexture.name;
+			var slash = file.LastIndexOf('/');
+			return HasShieldWord(slash >= 0 ? file.Substring(slash + 1) : file);
+		}
+
+		private const string ShieldWord = "tile";
+
+		private static bool HasShieldWord(string name)
+		{
+			return name != null && name.IndexOf(ShieldWord, StringComparison.OrdinalIgnoreCase) >= 0;
+		}
+
+		/// <summary>Part de la surface d'un maillage posee sur des tuiles de sa
+		/// texture (LosketRustSource.TiledShare), gardee par couple maillage /
+		/// texture. Un maillage que Unity ne laisse pas lire prend la part
+		/// tuilee de la texture entiere.</summary>
+		private static float TiledShareOf(Renderer src, Material srcMat, Texture baseTexture, byte[] grid)
+		{
+			var mesh = SourceMesh(src);
+			if (mesh == null) {
+				return LosketRustSource.TiledFraction(grid);
+			}
+			var key = ((long)mesh.GetInstanceID() << 32) | (uint)baseTexture.GetInstanceID();
+			float share;
+			if (tiledShares.TryGetValue(key, out share)) {
+				return share;
+			}
+			share = -1f;
+			if (mesh.isReadable) {
+				share = LosketRustSource.TiledShare(mesh.vertices, mesh.uv, mesh.triangles, grid,
+					srcMat.mainTextureScale, srcMat.mainTextureOffset);
+			}
+			if (share < 0f) {
+				share = LosketRustSource.TiledFraction(grid);
+			}
+			tiledShares[key] = share;
+			return share;
+		}
+
 		private static readonly int MainTexId = Shader.PropertyToID("_MainTex");
+		private static readonly int OpacityId = Shader.PropertyToID("_Opacity");
+		private static MaterialPropertyBlock opacityBlock;
+
+		/// <summary>Opacite que KSP donne a un renderer dans l'editeur : sur
+		/// le materiau (ModuleSeeThroughObject) ou, prioritaire comme au
+		/// rendu, dans le bloc de proprietes (Part.SetOpacity, panneaux de
+		/// coiffe). Unity 2019 ne sait pas dire si un bloc contient une
+		/// propriete : GetFloat rend 0 quand elle manque. KSP n'y ecrit
+		/// jamais 0 (0,4 ou 0,6 pour une piece tenue, 0,1 au plus bas pour
+		/// une coiffe), donc 0 se lit "pas d'opacite dans le bloc".</summary>
+		private static float SourceOpacity(Renderer src)
+		{
+			var opacity = 1f;
+			var srcMat = src.sharedMaterial;
+			if (srcMat != null && srcMat.HasProperty(OpacityId)) {
+				opacity = srcMat.GetFloat(OpacityId);
+			}
+			if (src.HasPropertyBlock()) {
+				if (opacityBlock == null) {
+					opacityBlock = new MaterialPropertyBlock();
+				}
+				src.GetPropertyBlock(opacityBlock);
+				var blockOpacity = opacityBlock.GetFloat(OpacityId);
+				if (blockOpacity > 0f) {
+					opacity = blockOpacity;
+				}
+			}
+			return opacity;
+		}
 
 		/// <summary>Texture de base d'un materiau, null s'il n'a pas de
 		/// propriete _MainTex. Material.mainTexture journalise une erreur a
@@ -1291,6 +1782,8 @@ namespace Losket
 			sourceShaders.Clear();
 			tileSources.Clear();
 			filters.Clear();
+			surfaceKinds.Clear();
+			surfaceTextures.Clear();
 		}
 
 		private static Shader deferredShader;

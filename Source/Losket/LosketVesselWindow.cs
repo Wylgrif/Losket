@@ -74,6 +74,24 @@ namespace Losket
 			return touched.Count;
 		}
 
+		/// <summary>Regle "Parties metalliques" sur les pieces au motif Tuiles,
+		/// et sur elles seules : meme effet que la ligne du menu de piece.</summary>
+		public static int ApplyMetalParts(bool metal)
+		{
+			var modules = new List<ModuleLosketBurn>();
+			Collect(modules);
+			var touched = new List<ModuleLosketBurn>();
+			for (var i = 0; i < modules.Count; i++) {
+				if (modules[i].pattern <= 1.5f) {
+					continue;
+				}
+				modules[i].tileMetalParts = metal;
+				touched.Add(modules[i]);
+			}
+			Finish(touched);
+			return touched.Count;
+		}
+
 		/// <summary>Regle "Affecte par" sur toutes les pieces du vaisseau. Ce
 		/// reglage se fige a la pose de chaque piece, d'apres les defauts de la
 		/// partie a ce moment-la : changer les defauts ensuite ne touche pas un
@@ -103,6 +121,7 @@ namespace Losket
 				style.ApplyTo(modules[i]);
 				modules[i].presetName = source.presetName;
 				modules[i].tileShield = source.tileShield;
+				modules[i].tileMetalParts = source.tileMetalParts;
 			}
 			Finish(modules);
 			return modules.Count;
@@ -158,6 +177,11 @@ namespace Losket
 		private bool anyPreview;
 		private bool anyTiles;
 		private bool showShield;
+		/// <summary>"Parties metalliques" des pieces au motif Tuiles : la
+		/// valeur qu'elles partagent, ou le dernier choix du joueur.</summary>
+		private bool metalParts = true;
+		private bool anyTileMotif;
+		private bool showMetalParts;
 		private float nextSurvey;
 
 		public static void Toggle()
@@ -193,8 +217,16 @@ namespace Losket
 			anyPreview = LosketPreview.Active;
 			string tilesShield = null;
 			var tilesMixed = false;
+			var motifCount = 0;
+			var motifMetal = 0;
 			for (var i = 0; i < modules.Count; i++) {
 				var m = modules[i];
+				if (m.pattern > 1.5f) {
+					motifCount++;
+					if (m.tileMetalParts) {
+						motifMetal++;
+					}
+				}
 				if (m.presetName != commonPreset) {
 					commonPreset = null;
 				}
@@ -214,6 +246,10 @@ namespace Losket
 			anyTiles = tilesShield != null;
 			if (anyTiles && !tilesMixed) {
 				shield = tilesShield;
+			}
+			anyTileMotif = motifCount > 0;
+			if (anyTileMotif && (motifMetal == 0 || motifMetal == motifCount)) {
+				metalParts = motifMetal > 0;
 			}
 			modules.Clear();
 		}
@@ -289,6 +325,33 @@ namespace Losket
 					if (n > 0) {
 						Say(Localizer.Format("#LOC_Losket_Vessel_Applied",
 							LosketKeys.PresetLabel(LosketKeys.PresetTiles), n));
+					}
+					Survey();
+				}
+			}
+
+			// "Parties metalliques" des pieces au motif Tuiles : inox nu dans
+			// le style du preregle Metal, ou comme le bouclier.
+			if (Event.current.type == EventType.Layout) {
+				showMetalParts = anyTileMotif;
+			}
+			if (showMetalParts) {
+				GUILayout.BeginHorizontal();
+				GUILayout.Label(Localizer.Format("#LOC_Losket_MetalParts"),
+					GUILayout.Width(110f));
+				var metalNow = metalParts ? 0 : 1;
+				var metalChosen = GUILayout.Toolbar(metalNow, new[] {
+					Localizer.Format("#LOC_Losket_MetalParts_Metal"),
+					Localizer.Format("#LOC_Losket_MetalParts_Shield"),
+				});
+				GUILayout.EndHorizontal();
+				if (metalChosen != metalNow) {
+					metalParts = metalChosen == 0;
+					var n = LosketVesselStyle.ApplyMetalParts(metalParts);
+					if (n > 0) {
+						Say(Localizer.Format("#LOC_Losket_Vessel_Applied",
+							Localizer.Format(metalParts
+								? "#LOC_Losket_MetalParts_Metal" : "#LOC_Losket_MetalParts_Shield"), n));
 					}
 					Survey();
 				}

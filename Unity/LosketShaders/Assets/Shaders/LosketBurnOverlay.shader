@@ -71,6 +71,23 @@ Shader "Hidden/Losket/FX/BurnOverlay"
 		// En rendu avant, seule l'opacite maximale de la suie en depend.
 		_Matte ("Reflets eteints par le depot", Range(0, 1)) = 1
 
+		// Inox nu d'une piece au motif Tuiles, rendu dans le style Metal : a 1,
+		// pas d'aplat de revenu, mais un film d'oxyde pale sur le dos du nez
+		// (LeeFilm), place par le repere de coque.
+		_LeeTemper ("Inox d'un vaisseau de tuiles", Range(0, 1)) = 0
+		_FilmDepth ("Film d'oxyde : force des lisieres", Range(0, 1)) = 0.17
+		_HullTip ("Coque : pointe (xyz), rayon (w)", Vector) = (0, 0, 0, 1)
+		_HullAxis ("Coque : axe vers le nez (xyz), connu (w)", Vector) = (0, 1, 0, 0)
+		// Biais de profondeur. Par defaut le biais de pente de toujours ; l'inox
+		// cache sous des tuiles passe a un biais a distance fixe (_DepthPull),
+		// voir LosketOverlayRig.Apply.
+		_ZSlope ("Biais de profondeur : pente", Float) = -1
+		_DepthPull ("Biais de profondeur : distance fixe (m)", Float) = 0
+
+		// Pose de reference des maillages animes : a 1, les normales du depot
+		// passent par _WorldToRest (matrice posee par le C#, pas une propriete).
+		_RestOn ("Depot calcule dans la pose de reference", Range(0, 1)) = 0
+
 		// Renseignes par le module C# a chaque frame, pas par l'utilisateur.
 		_BurnDirW ("Direction du flux, espace monde", Vector) = (0, -1, 0, 0)
 		_BurnDirO ("Direction du flux, espace objet", Vector) = (0, -1, 0, 0)
@@ -144,7 +161,7 @@ Shader "Hidden/Losket/FX/BurnOverlay"
 
 			Blend SrcAlpha OneMinusSrcAlpha
 			ZWrite Off
-			Offset -1, -1
+			Offset [_ZSlope], -1
 
 			CGPROGRAM
 			#pragma vertex vert

@@ -53,8 +53,37 @@ float4 _BurnDirW, _BurnDirO, _SpineAxisO;
 float _FlowMin, _FlowRange, _SlantAft;
 float4 _SpotPos, _SpotAxis;
 float4x4 _ObjToPart;
+// Pose de reference d'un maillage anime (porte de soute, gouverne) : le depot
+// s'y calcule, pour rester colle a la surface quand elle bouge. Le C# passe
+// deja cette pose dans _ObjToPattern (positions) ; pour les orientations,
+// _WorldToRest ramene la normale du maillage a ce qu'elle vaudrait en espace
+// monde si le maillage etait a sa place de reference. _RestOn = 0 : le
+// maillage n'a pas bouge, la normale du moment sert (LosketOverlayRig.Apply).
+float4x4 _WorldToRest;
+float _RestOn;
 float4 _EnvMin, _EnvMax;
 float _SpotRadius, _SpotStretch, _SootGain, _SpotCut, _NoiseWarp;
+// 1 : le revenu suit la loi de temperature du bord d'un bouclier de tuiles
+// (voir leeHeat) alors que le motif n'est pas Tuiles. C'est l'inox nu d'une
+// piece au motif Tuiles, rendu dans le style du preregle Metal
+// (BurnParams.MetalParts, LosketOverlayRig.SurfaceKind).
+float _LeeTemper;
+
+// Repere de la coque, en espace motif, pour le film d'oxyde de l'inox
+// (LeeFilm) : _HullTip.xyz = pointe du nez sur l'axe, _HullTip.w = rayon de la
+// coque ; _HullAxis.xyz = axe, vers le nez, _HullAxis.w = 1 si connu. Sans
+// repere connu, pas de film.
+float4 _HullTip, _HullAxis;
+float _FilmDepth; // force des lisieres, 0..1
+// Biais de profondeur a distance fixe, en metres : l'overlay est tire vers la
+// camera le long du rayon de vue, a la place du biais de pente (Offset -1).
+// Le biais de pente vaut la variation de profondeur sur un pixel : de loin
+// ou en vue rasante il depasse vite quelques centimetres, et l'overlay d'une
+// coque passe alors devant ce qui la recouvre de pres. C'est le cas de
+// l'inox de SEP, entier sous ses tuiles, 2,4 cm plus bas : son depot (gris
+// clair et bleu en style Metal) voilait tout le bouclier des qu'on reculait.
+// 0 : biais de pente habituel (voir _ZSlope dans les passes).
+float _DepthPull;
 
 // Motif Tuiles (depot par les joints) : carte de joints cuite depuis la
 // texture de base (Losket/SeamMap, LosketOverlayRig.SeamMapFor), w = 1 si
@@ -124,6 +153,7 @@ struct v2f
 	float2 uv : TEXCOORD3;
 	float3 pPos : TEXCOORD4;
 	float3 sNormal : TEXCOORD5;   // normale du maillage en espace motif
+	float3 dNormal : TEXCOORD6;   // normale monde dans la pose de reference
 };
 
 // Resultat du calcul de depot en un pixel, avant ecriture.
@@ -134,6 +164,7 @@ struct Deposit
 	float sootN;       // couverture de suie ramenee a 0..1 (1 = pleine couche)
 	fixed3 temperRgb;  // teinte du revenu lue dans la LUT
 	float temperA;     // opacite du revenu, deja reduite sous la suie
+	fixed3 film;       // film d'oxyde de l'inox : facteur sur le reflet (1 = nu)
 	float cut;         // masque de decoupe x enveloppe de depot
 };
 
@@ -664,7 +695,22 @@ v2f vert(appdata v)
 {
 	v2f o;
 	o.pos = UnityObjectToClipPos(v.vertex);
+	if (_DepthPull > 0.0) {
+		// Le long du rayon de vue : la position a l'ecran ne bouge pas. Camera
+		// orthographique : le rayon est l'axe de vue (elle regarde vers -z).
+		float3 vp = UnityObjectToViewPos(v.vertex.xyz);
+		if (unity_OrthoParams.w > 0.5) {
+			vp.z += _DepthPull;
+		} else {
+			vp *= 1.0 - _DepthPull / max(length(vp), 2.0 * _DepthPull);
+		}
+		o.pos = mul(UNITY_MATRIX_P, float4(vp, 1.0));
+	}
 	o.wNormal = UnityObjectToWorldNormal(v.normal);
+	o.dNormal = o.wNormal;
+	if (_RestOn > 0.5) {
+		o.dNormal = normalize(mul(v.normal, (float3x3)_WorldToRest));
+	}
 	o.oPos = v.vertex.xyz;
 	o.sPos = mul(_ObjToPattern, float4(v.vertex.xyz, 1.0)).xyz;
 	o.pPos = mul(_ObjToPart, float4(v.vertex.xyz, 1.0)).xyz;
@@ -673,14 +719,113 @@ v2f vert(appdata v)
 	return o;
 }
 
+// --- Film d'oxyde de l'inox d'un Starship ---
+// Cale sur la photo du S42 sur la tour (dos du nez, sous la coiffe de tuiles).
+// Le cote sous le vent chauffe par les tourbillons qui se recollent sur le dos
+// de l'ogive : le plus fort sur la ligne de dos, juste derriere la coiffe,
+// puis de moins en moins vers les flancs et vers l'arriere. L'oxyde en garde
+// la trace : une couche mince et transparente, dont les couleurs sont des
+// interferences. La photo en montre deux lisieres pales, en U renverses
+// emboites, l'acier restant argente entre elles et grisant a peine au centre :
+//  - la premiere descend par les epaules du nez et se resserre vers l'arriere
+//    (paille, rose, bleu : premier ordre) ;
+//  - la seconde, plus vive, dessine une arche a 20-27 degres du dos (paille,
+//    rose, cyan : second ordre).
+// Ni aplat ni tache, et rien sur les flancs, l'arriere et les volets : sur les
+// photos on n'y voit a peu pres rien.
+
+// Distance signee (m) au bord d'une arche ouverte vers l'arriere. q.x : ecart
+// au flanc de l'arche, q.y : ecart a son sommet, positifs au-dehors.
+float ArchDistance(float2 q, float corner)
+{
+	q += corner;
+	return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+}
+
+// Ce que chaque teinte du film retire au reflet (rouge, vert, bleu), releve sur
+// la photo : paille (240,234,215), rose (229,222,228), cyan (223,231,247),
+// ramene a 1 pour le plus fort. _FilmDepth en regle la force.
+static const float3 FilmStraw = float3(0.0, 0.22, 1.0);
+static const float3 FilmRose = float3(0.05, 0.75, 0.2);
+static const float3 FilmCyan = float3(1.0, 0.45, 0.0);
+
+// Une lisiere : trois teintes fondues l'une dans l'autre du dehors (edge = 0)
+// au dedans (edge = 1), et rien de part et d'autre. Le film n'a de couleur que
+// la ou son epaisseur change.
+float3 FilmFringe(float edge, float3 first, float3 second, float3 third)
+{
+	float3 k = saturate(1.0 - abs(edge - float3(0.27, 0.5, 0.73)) * 3.7);
+	k = k * k * (3.0 - 2.0 * k);
+	return first * k.x + second * k.y + third * k.z;
+}
+
+// Rend le facteur par lequel multiplier le reflet du metal (1 = rien).
+fixed3 LeeFilm(float3 pos, float3 dl)
+{
+	float radius = max(_HullTip.w, 0.05);
+	float3 ax = _HullAxis.xyz;
+	float3 rp = pos - _HullTip.xyz;
+	float h = dot(rp, ax);
+	rp -= ax * h;
+	// Dos de la coque : a l'oppose de la part laterale du vent. Une rentree
+	// nez en avant n'a pas de dos : le film s'efface.
+	float3 lee = ax * dot(dl, ax) - dl;
+	float side = length(lee);
+	lee /= max(side, 1e-3);
+	float azim = atan2(dot(rp, cross(ax, lee)), dot(rp, lee)) * 57.29578; // 0 = ligne de dos
+	// Recul, en rayons, depuis le bord arriere de la coiffe de tuiles : il
+	// tombe a 1,00 rayon de la pointe sur les nez Block 2 et Block 3 de SEP.
+	float x = -h / radius - 1.0;
+
+	// Contours un peu ondules, pas les memes des deux cotes. Deux bruits
+	// lisses, fixes sur la coque.
+	float w = abs(azim
+		+ 7.0 * (vnoise(float3(x * 3.1, azim * 0.022 + 5.3, 11.7)) - 0.5)
+		+ 3.0 * (vnoise(float3(x * 9.0, azim * 0.05 + 2.1, 4.9)) - 0.5));
+	float y = x + 0.04 * (vnoise(float3(azim * 0.09, 3.3, 27.1)) - 0.5);
+	float arc = length(rp) / 57.29578;         // metres par degre, ici
+
+	// Les deux arches, en metres : demi-angles et sommets releves sur la photo.
+	float outerHalf = 30.0 + 34.0 * exp(-(x - 0.3) / 0.45);
+	float innerHalf = 21.0 + 6.0 * smoothstep(0.25, 0.8, x) - 4.0 * smoothstep(0.9, 1.5, x);
+	float dOut = (w - outerHalf) * arc;        // ouverte en haut, vers les flancs
+	float dIn = ArchDistance(float2((w - innerHalf) * arc, (0.12 - y) * radius), 0.14 * radius);
+	// Demi-largeur des lisieres ; celle de l'arche s'etale vers l'arriere.
+	float wOut = radius * 0.09;
+	float wIn = radius * lerp(0.105, 0.15, smoothstep(0.8, 1.5, x));
+	float outer = smoothstep(wOut, -wOut, dOut);
+	float inner = smoothstep(wIn, -wIn, dIn);
+
+	// Au-dehors : paille, rose, bleu. Au-dedans : rose, cyan, paille. Une
+	// rentree moins chaude n'atteint pas la seconde.
+	float hot = smoothstep(0.35, 0.8, _PeakTemp);
+	float3 film = 1.0 - _FilmDepth * (
+		0.8 * FilmFringe(outer, FilmStraw, FilmRose, FilmCyan) +
+		hot * FilmFringe(inner, FilmRose, FilmCyan, FilmStraw * 0.8));
+	// Fond de l'arche : oxyde trop epais pour irriser, un gris a peine bleute.
+	film *= lerp(float3(1, 1, 1), float3(0.90, 0.92, 0.95),
+		smoothstep(0.5, 1.0, inner) * hot * (0.75 + 0.5 * vnoise(float3(azim * 0.35, x * 0.8, 8.1))));
+
+	float seen = smoothstep(-0.01, 0.01, x) * (1.0 - smoothstep(0.9, 1.75, x)) *
+		(1.0 - smoothstep(55.0, 78.0, abs(azim))) *
+		(1.0 - smoothstep(1.04, 1.12, length(rp) / radius)) *   // la coque, pas les volets
+		(0.7 + 0.6 * vnoise(float3(x * 2.2 + 3.1, azim * 0.06, 19.3))) *
+		smoothstep(0.2, 0.5, side) *
+		smoothstep(0.1, 0.35, _PeakTemp) *
+		smoothstep(0.02, 0.5, _BurnMag) * saturate(_HullAxis.w);
+	return lerp(fixed3(1, 1, 1), film, saturate(seen));
+}
+
 // Calcule le depot en un pixel : masque, motif, suie, revenu, decoupe.
 Deposit ComputeDeposit(v2f i)
 {
 	Deposit d;
-	float3 n = normalize(i.wNormal);
+	// n : orientation de la surface pour le depot (pose de reference). La
+	// normale du moment ne sert qu'a l'eclairage.
+	float3 n = normalize(i.dNormal);
 	float3 dw = normalize(_BurnDirW.xyz);
 	float3 dl = normalize(_BurnDirO.xyz);
-	d.n = n;
+	d.n = normalize(i.wNormal);
 
 	// --- Masque directionnel enveloppant ---
 	float facing = saturate((dot(n, dw) + _Wrap) / (1.0 + _Wrap));
@@ -816,28 +961,35 @@ Deposit ComputeDeposit(v2f i)
 	// d'oignon des que la teinte varie vite.
 	float noise = lerp(blob, svn, saturate(_Pattern) * step(_Pattern, 1.5));
 	float heatU = 0.55 + 0.45 * mask;
-	// Motif Tuiles : l'inox ne se voit qu'au-dela du bord du bouclier, sur le
-	// flanc sous le vent, ou la temperature tombe vite. Sur le vrai Starship
-	// (vaisseau du vol 15 sur la tour) les teintes du revenu y defilent toutes
-	// en un metre : gris-bleu contre les tuiles, puis bleu, pourpre, brun,
-	// paille, puis l'inox nu. Avec la formule generale, qui ne parcourt que
-	// la moitie haute de la LUT et suit un masque presque plat de ce cote, le
-	// flanc entier sortait d'un seul violet. Ici la temperature suit l'angle
-	// au vent : pleine jusqu'a 107 degres du vent, nulle a 133 degres.
+	// Motif Tuiles et inox d'un vaisseau de tuiles (_LeeTemper) : la
+	// temperature suit l'angle au vent, pleine jusqu'a 107 degres du vent,
+	// nulle a 133. Elle ne sert plus qu'a la teinte des coulures pales, qui
+	// fondent vers elle. Le revenu de l'acier, lui, ne passe pas par la LUT :
+	// ses aplats bleus couvraient la coque de taches (retour du joueur du
+	// 2026-12-16), voir LeeFilm.
+	float leeLaw = max(step(1.5, _Pattern), saturate(_LeeTemper));
 	float leeHeat = smoothstep(-0.68, -0.3, dot(n, dw));
-	heatU = lerp(heatU, 0.2 + 0.8 * leeHeat, step(1.5, _Pattern));
+	heatU = lerp(heatU, 0.2 + 0.8 * leeHeat, leeLaw);
 	float lutU = saturate(_PeakTemp * heatU + 0.12 * (noise - 0.5));
 	fixed4 temper = tex2D(_TemperLut, float2(lutU, 0.5));
 	d.temperRgb = temper.rgb;
 	// Motif Tuiles : pas de revenu sur les tuiles elles-memes (ceramique),
-	// seulement sur l'inox, la ou la carte de joints est vide.
-	// La frange du motif Tuiles court le long de tout le bord du bouclier,
-	// du nez a la queue : son opacite suit la chauffe de ce bord (leeHeat) et
-	// non le seul masque, que le gradient d'etalement eteint vers l'aval et
-	// qui laissait la frange invisible sur les deux tiers arriere du flanc.
-	float heatMask = lerp(mask, max(mask, 0.35 * leeHeat), step(1.5, _Pattern));
-	d.temperA = temper.a * _TemperGain *
-		smoothstep(0.02, 0.25, heatMask * _BurnMag) * (1.0 - soot) * (1.0 - tileDensity);
+	// seulement sur l'inox, la ou la carte de joints est vide. La densite ne
+	// vaut que 0,20 a 0,34 en plein bouclier (joints de SEP) : prise telle
+	// quelle elle laissait les deux tiers du revenu sur les tuiles, un voile
+	// gris-bleu et la frange irisee dessinee par-dessus. Seuil cale sur les
+	// textures SEP : coupure entiere des 0,18 (toutes les cases tuilees), rien
+	// sous 0,07 (inox, soudures comprises pour l'essentiel). Le milieu du
+	// fondu, 0,14, est le seuil "case tuilee" de LosketRustSource.
+	float ceramic = smoothstep(0.07, 0.18, tileDensity);
+	d.temperA = temper.a * _TemperGain * (1.0 - leeLaw) *
+		smoothstep(0.02, 0.25, mask * _BurnMag) * (1.0 - soot);
+	// Film d'oxyde : l'inox seulement, et sous la suie.
+	d.film = fixed3(1, 1, 1);
+	[branch] if (leeLaw > 0.5 && _TemperGain > 0.001) {
+		d.film = lerp(d.film, LeeFilm(i.sPos, dl),
+			saturate(_TemperGain) * (1.0 - soot) * (1.0 - ceramic));
+	}
 
 	// --- Couleur du depot : suie noire ou trace blanchie ---
 	fixed3 deposit = lerp(_SootColor.rgb, fixed3(0.93, 0.91, 0.88), _Bleach);
@@ -848,7 +1000,9 @@ Deposit ComputeDeposit(v2f i)
 	fixed3 bare = lerp(fixed3(0.20, 0.09, 0.05), fixed3(0.50, 0.21, 0.07),
 		0.2 + 0.5 * vnoise(i.sPos * 21.0 + 7.7) + 0.3 * vnoise(i.sPos * 67.0 + 2.1));
 	deposit = lerp(deposit, bare, tileHole);
-	d.col = lerp(temper.rgb, deposit, soot);
+	// Sous une suie partielle la couleur fond vers celle du revenu, sauf sur
+	// l'inox d'un vaisseau de tuiles, qui n'a pas d'aplat de revenu.
+	d.col = lerp(lerp(temper.rgb, deposit, saturate(_LeeTemper)), deposit, soot);
 	d.sootN = saturate(soot / LOSKET_SOOT_FULL);
 
 	// Pieces ajourees : rien ne se depose dans les trous. Decision SEUILLEE,
@@ -887,7 +1041,17 @@ fixed4 fragForward(v2f i) : SV_Target
 	float3 light = ShadeSH9(float4(d.n, 1)) + _LightColor0.rgb * ndl;
 	fixed3 col = d.col * light;
 
-	return fixed4(col, alpha);
+	// Film d'oxyde : dst * film. Le fondu alpha ne sait pas multiplier par une
+	// couleur ; on retire la part commune aux trois canaux (alpha) et on rend
+	// l'ecart de chacun, a hauteur de l'acier eclaire. Exact sur un acier de
+	// cette clarte, plus pale ailleurs, jamais un aplat.
+	float filmMin = min(d.film.r, min(d.film.g, d.film.b));
+	float filmA = (1.0 - filmMin) * d.cut;
+	fixed3 filmCol = (d.film - filmMin) / max(1.0 - filmMin, 1e-3) * light * 0.75;
+	float outA = 1.0 - (1.0 - alpha) * (1.0 - filmA);
+	col = (col * alpha + filmCol * filmA * (1.0 - alpha)) / max(outA, 1e-4);
+
+	return fixed4(col, outA);
 }
 
 // --- Passe differee : decal dans le G-buffer standard d'Unity ---
@@ -922,6 +1086,9 @@ GBuffer fragDeferred(v2f i)
 	float tintMax = max(d.temperRgb.r, max(d.temperRgb.g, d.temperRgb.b));
 	float3 tint = d.temperRgb / max(tintMax, 0.3);
 	float3 specMul = lerp(float3(1, 1, 1), tint, d.temperA * d.cut) * (1.0 - matteCov);
+	// Film d'oxyde : l'acier n'a pas d'albedo, toute sa couleur est dans son
+	// reflet. Le film ne touche donc que le speculaire.
+	specMul *= lerp(float3(1, 1, 1), d.film, d.cut);
 	o.spec = half4(specMul, matteCov);
 
 	// Cibles masquees par ColorMask : valeurs sans effet.

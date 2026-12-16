@@ -698,6 +698,152 @@ texture de 4096 (2048², deux canaux, mipmaps).
 Coût estimé : un shader de blit dans le bundle, environ 250 lignes de shader
 et 120 lignes de C#.
 
+### 6.2 Parties métalliques : l'inox en préréglage Métal (2026‑12‑12)
+
+Une pièce de Starship n'est pas tuilée partout. Sous le motif Tuiles, l'inox
+ne recevait aucun dépôt, seulement la frange de revenu du bord du bouclier.
+La ligne **Parties métalliques** du menu de la pièce (champ persistant
+`tileMetalParts`, vrai par défaut, visible sous le motif Tuiles ; même ligne
+dans la fenêtre du vaisseau entier) donne aux maillages sans tuiles le style
+du préréglage Métal, et laisse le leur aux maillages du bouclier.
+
+Le tri se fait par maillage, dans le rig (`LosketOverlayRig.SurfaceKind`),
+une fois par overlay :
+
+1. **bouclier par le nom** : le maillage, son matériau ou le fichier de sa
+   texture de base porte le mot « tile » (noms internes du modèle) ;
+2. sinon **bouclier par la texture** : 65 % au moins de la surface du maillage
+   tombe sur des blocs tuilés de la carte de joints (grille 32 x 32 déjà
+   relue pour la tuile manquante, `LosketRustSource.TiledShare`) ;
+3. sinon **métal nu**.
+
+Un maillage de métal reçoit les valeurs du préréglage Métal
+(`BurnParams.AsMetal`, mêmes constantes que le préréglage) avec le motif en
+taches, et `_LeeTemper` = 1 : pas de revenu en aplats, mais le film d'oxyde
+décrit plus bas (« Retour en vol du 2026‑12‑16 »). La tuile manquante ne se
+tire plus sur un maillage rendu en métal.
+
+Mesure hors jeu sur les 902 maillages des pièces de vaisseau de SEP (miroir
+numpy de la carte de joints, textures à pleine résolution) :
+
+| Maillages | Part tuilée |
+|---|---|
+| 72 des 76 maillages nommés « tile » | 1,00 |
+| Face tuilée des volets arrière et carénages arrière du Block 2 (4 maillages) | 0,14 à 0,29 : joints gris clair sur gris, sous le seuil du détecteur |
+| Inox, 248 des 292 maillages de plus de 5 unités d'aire | 0 |
+| Inox à lignes de soudure (prototypes MK2, dômes, dos des volets) | 0,16 à 0,47 |
+| Maillage fait des seules lignes de soudure (Block 3) | 0,59 |
+| Boucliers des moteurs (Block 1 et 2) | 0,78 à 0,86 |
+
+D'où le seuil à 0,65, et le nom comme second indice : sans lui les volets
+arrière du Block 2 passeraient en métal. Leur texture reste un point faible
+du motif lui-même, qui n'y lit presque aucun joint.
+
+Limites : le tri est par maillage (un maillage qui mêle tuiles et inox est
+l'un ou l'autre en entier) ; les modèles SEP des dossiers MK3 portent des
+textures factices de 152 octets que le mod remplace en jeu, la mesure hors
+jeu a pris celles du dossier BL3.
+
+#### Retour en vol du 2026‑12‑12 et corrections
+
+Premier essai en vol sur SEP, trois défauts relevés par le joueur.
+
+**1. « Du bleu pâle sur le côté tuiles quand on dézoome », et 2. « à l'avant,
+les lignes passent sur les tuiles ».** Une même cause. La coque d'inox de SEP
+court entière sous ses tuiles : rayon 2,8125 m contre 2,8361 m pour les
+tuiles, soit 2,4 cm d'écart (1,7 cm sous la couche d'ablatif). Les overlays
+se dessinent avec un biais de profondeur de pente (`Offset -1, -1`), qui vaut
+la variation de profondeur sur un pixel : dès qu'on recule ou que la surface
+fuit le regard, ce biais dépasse 2,4 cm et l'overlay de l'inox caché passe
+devant les tuiles. Avec le motif Tuiles seul, cet overlay ne portait presque
+rien ; en style Métal il porte un dépôt gris clair et le bleu du revenu.
+
+Reproduit hors jeu sur le GPU (Unity en mode batch, coque de révolution et
+couche de tuiles à 2,36 cm, overlay de l'inox peint en rouge) : l'inox caché
+couvre 0,6 % des tuiles à 15 m, 46 % à 40 m, 71 % à 85 m, 86 % à 200 m. Vu du
+nez, la limite de ce voile dessine des pointes sur les tuiles.
+
+Correction : l'inox d'une pièce de tuiles (maillages classés métal, option
+active) ne prend plus le biais de pente mais un biais à distance fixe,
+3 mm vers la caméra le long du rayon de vue (`_ZSlope` = 0, `_DepthPull`,
+`LosketOverlayRig.MetalDepthPull`). Les autres overlays gardent le biais de
+toujours. Mesuré de 15 m à 6 km, en rendu avant et différé : 0 % de tuiles
+couvertes, et aucun pixel d'écart sur l'overlay de l'inox visible, y compris
+au-dessus des deux shaders de SEP (`SEP_PackedAO`, `SEP_PackedMask`) chargés
+depuis son bundle.
+
+En complément, le revenu est coupé pour de bon sur les tuiles elles-mêmes.
+Le shader le multipliait par (1 − densité de joints), et cette densité ne
+vaut que 0,20 à 0,34 en plein bouclier : les deux tiers du revenu restaient
+sur les tuiles (voile gris-bleu, frange irisée par-dessus). La coupure est
+maintenant `smoothstep(0,07 ; 0,18 ; densité)`, calée sur les 34 textures
+SEP : entière sur les textures de tuiles, nulle sur l'inox hors lignes de
+soudure (fondu entre les deux, centré sur le seuil « case tuilée »). Un maillage
+reconnu bouclier par son nom (`SurfaceTiles`) ne reçoit plus de revenu du
+tout, même là où ses joints sont trop pâles pour la carte.
+
+**3. « La ligne chauffée est toute droite ».** La température du flanc ne
+dépendait que de l'angle au vent : sur un cylindre, une ligne droite du nez à
+la queue. Sur le vrai vaisseau (S42 sur la tour) la frange serpente, se
+dédouble et se referme en arches au-dessus du dos. Un bruit lisse en espace
+motif (fixe sur le vaisseau, continu d'une pièce à l'autre) déplace donc les
+isothermes (`_LeeWobble`, `_LeeWobbleScale`) : une houle de 10 m de période,
+commune aux deux flancs, qui par endroits pousse la chauffe jusqu'à la ligne
+de dos, et des méandres plus serrés, étirés le long de la coque. Vaut aussi
+pour le réglage « Comme le bouclier ». **Abandonné le 2026‑12‑16**, voir
+ci-dessous.
+
+#### Retour en vol du 2026‑12‑16 : le film d'oxyde
+
+Les corrections 1 et 2 sont validées en vol (limite tuiles / inox « au top »,
+bouclier « toujours très réaliste »). La troisième est refusée : les isothermes
+ondulées couvraient toute la coque de taches bleu pâle (« un starship, pas une
+vache »). Deux erreurs :
+
+- **où** : la photo du S42 sur la tour montre le dos du **nez**, sous la coiffe
+  de tuiles, et non le flanc. Ailleurs l'acier paraît nu ;
+- **comment** : l'acier de SEP est métallique à 100 %, sans albédo. Le revenu de
+  la LUT y posait une couleur mate ; un film d'oxyde est transparent et ne fait
+  que teinter le reflet.
+
+Relevé sur la photo : deux contours pâles en U renversés emboîtés, l'acier
+restant argenté entre eux. Celui du dedans a son sommet à 0,12 rayon sous la
+coiffe et ses jambes à 20‑27° de la ligne de dos (rose, cyan, paille du dehors
+au dedans) ; celui du dehors descend des épaules du nez, de 60° à 35° (paille,
+rose, bleu). Longueur : 1,7 rayon. Saturation des franges : 0,07 à 0,18, contre
+0,02 à 0,06 pour l'acier voisin.
+
+`LeeFilm` (dans `LosketBurnOverlay.cginc`) redessine ces deux contours et rend
+un facteur sur le reflet : en différé il multiplie le spéculaire du G-buffer,
+en avant il est approché par le fondu alpha. `_FilmDepth` (0,17) en règle la
+force. Rien hors du dos du nez ni au-delà de 1,1 rayon de l'axe (volets), et
+rien si le vent vient de face (pas de dos).
+
+Le nez se trouve par `LosketHull.Measure` : parmi les pièces au motif Tuiles, le
+plus gros maillage donne l'axe et le rayon (2,814 m mesurés sur les trois
+générations de SEP, pour 2,8125), le point le plus avancé donne la pointe. Le
+repère est figé par pièce au premier rendu en vol (`hullTip`, `hullAxis`,
+`hullRadius`). Le bord de la coiffe, côté dos, est à 1,00 rayon de la pointe sur
+les nez Block 2 et Block 3 ; sur le Block 1 il est à 0,4, le dessin commence donc
+1,7 m plus bas que ses tuiles.
+
+Vérifié hors jeu sur le vrai vaisseau Block 3 de SEP (modèles, textures et
+shaders du mod) : les taches des captures ressortent avec l'ancien code, et
+disparaissent avec le nouveau ; saturation ajoutée de 0,14 au 99e centile ; le
+bouclier est inchangé (0,6 % des pixels s'écartent de plus de 4 niveaux).
+
+Premier vol : le film apparaît dans le VAB, pas en vol. La sauvegarde rapide
+donne `hullRadius` = 8530,7 m et une pointe à 7418 m, avec un axe juste : un
+objet géant, le gestionnaire d'ombres d'EVE (`EVE ScreenSpaceShadowsManager`, 10 km),
+accroché avec la caméra sous la pièce racine (48 overlays sur le nez contre 47 dans le VAB), passait pour le plus
+gros maillage de la coque. `Measure` ne compte plus que les maillages du prefab
+de chaque pièce, refuse toute demi-taille de plus de 100 m, nomme l'intrus dans
+le journal (« objet geant sous … »), et une coque de plus de 100 m de rayon lue
+dans une sauvegarde est remesurée. Avec les nombres de ce vol, le film passe de
+0 partout à sa pleine force, de 2,8 à 7,5 m sous la pointe. Correctif validé
+en vol. Non reproduit : le fin
+liseré brun contre la coiffe, qui flottait sur l'acier du Block 1.
+
 ## 7. Sources
 
 - [Gizmodo, Starship's heat shield looked great after Flight 13, but experts spotted something troubling](https://gizmodo.com/starships-heat-shield-looked-great-after-flight-13-but-experts-spotted-something-troubling-2000791792)

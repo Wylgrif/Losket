@@ -91,6 +91,62 @@ namespace Losket
 			return false;
 		}
 
+		/// <summary>Part des blocs de la grille qui portent des tuiles, 0..1 :
+		/// ce que l'on sait d'une texture quand le maillage ne se laisse pas
+		/// lire.</summary>
+		public static float TiledFraction(byte[] grid)
+		{
+			if (grid == null || grid.Length == 0) {
+				return 0f;
+			}
+			var tiled = 0;
+			for (var i = 0; i < grid.Length; i++) {
+				if (grid[i] >= TiledThreshold) {
+					tiled++;
+				}
+			}
+			return tiled / (float)grid.Length;
+		}
+
+		/// <summary>
+		/// Part de la surface d'un maillage qui tombe sur des tuiles de sa
+		/// texture, 0..1 : chaque triangle compte pour son aire, et il est
+		/// tuile si le bloc de la grille sous son centre l'est. C'est ce qui
+		/// distingue un maillage de bouclier d'un maillage d'inox, y compris
+		/// quand les deux se partagent une meme texture (volets avant des
+		/// Starship SEP Block 1 et 2). Le seuil et les valeurs mesurees sont
+		/// dans LosketOverlayRig.ShieldShare. Negatif si le maillage n'a pas
+		/// de triangle mesurable.
+		/// </summary>
+		public static float TiledShare(Vector3[] vertices, Vector2[] uv, int[] triangles,
+			byte[] grid, Vector2 uvScale, Vector2 uvOffset)
+		{
+			if (vertices == null || uv == null || triangles == null || grid == null ||
+			    uv.Length != vertices.Length || grid.Length != GridSize * GridSize) {
+				return -1f;
+			}
+			double total = 0.0, tiled = 0.0;
+			for (var i = 0; i + 2 < triangles.Length; i += 3) {
+				int ia = triangles[i], ib = triangles[i + 1], ic = triangles[i + 2];
+				if (ia < 0 || ib < 0 || ic < 0 || ia >= vertices.Length ||
+				    ib >= vertices.Length || ic >= vertices.Length) {
+					continue;
+				}
+				var a = vertices[ia];
+				double area = 0.5 * Vector3.Cross(vertices[ib] - a, vertices[ic] - a).magnitude;
+				if (area <= 1e-12) {
+					continue;
+				}
+				total += area;
+				var centre = (Vector2.Scale(uv[ia], uvScale) + Vector2.Scale(uv[ib], uvScale) +
+				              Vector2.Scale(uv[ic], uvScale)) / 3f + uvOffset;
+				if (Sampler.Tiled(grid, centre.x, centre.y)) {
+					tiled += area;
+				}
+			}
+			return total > 0.0 ? (float)(tiled / total) : -1f;
+		}
+
 		/// <summary>
 		/// Relit la carte de joints a gros grain : canal R, GridSize au carre,
 		/// ligne 0 en bas. Le blit vers une petite cible fait lire au GPU le
@@ -417,7 +473,7 @@ namespace Losket
 				}
 			}
 
-			private static bool Tiled(byte[] grid, float u, float v)
+			internal static bool Tiled(byte[] grid, float u, float v)
 			{
 				u -= Mathf.Floor(u);
 				v -= Mathf.Floor(v);

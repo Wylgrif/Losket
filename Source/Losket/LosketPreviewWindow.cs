@@ -150,6 +150,26 @@ namespace Losket
 			range = windowRange;
 			return windowKnown;
 		}
+
+		private static float hullTime = -1f;
+		private static LosketHull hull;
+
+		/// <summary>Repere de coque (LosketHull) du vaisseau en construction, dans
+		/// le repere de la racine. Le pendant editeur de
+		/// ModuleLosketBurn.EnsureHull, remesure une fois par seconde : on pose
+		/// et on retire des pieces.</summary>
+		public static LosketHull Hull()
+		{
+			if (hullTime < 0f || Time.realtimeSinceStartup - hullTime > 1f) {
+				hullTime = Time.realtimeSinceStartup;
+				var ship = EditorLogic.fetch != null ? EditorLogic.fetch.ship : null;
+				var root = Root;
+				hull = ship != null && root != null
+					? LosketHull.Measure(ship.parts).In(root.worldToLocalMatrix)
+					: new LosketHull();
+			}
+			return hull;
+		}
 	}
 
 	/// <summary>

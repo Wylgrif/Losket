@@ -74,8 +74,8 @@ Losket group:
 - Whole vessel — in the VAB and SPH, the toolbar window has a **Whole vessel
   scorching...** button. It opens a window listing the presets (yours
   included): click one and every part of the vessel takes it. The same window
-  switches the Tiles heat shield type, sets **Affected by** on every part and
-  opens the preview. To spread a Custom look instead, tune one part in its Advanced
+  switches the Tiles heat shield type and its **Bare metal** setting, sets
+  **Affected by** on every part and opens the preview. To spread a Custom look instead, tune one part in its Advanced
   settings window and click **Apply to the whole vessel** there. Each part
   still keeps its own setting afterwards, and parts added later start with
   the default preset.
@@ -252,6 +252,36 @@ in the part menu when Tiles is selected:
 
 Parts and presets saved before the two types existed keep the Flight 13
 look.
+
+A part with a tiled shield is rarely tiled all over: a Starship has its
+leeward steel, the back of its flaps, its hinges. With the Tiles pattern, a
+**Bare metal** line in the part menu (and in the whole-vessel window) says
+how that steel is treated:
+
+- **Metal preset** (the default): every mesh of the part that carries no
+  tiles takes the soot of the Metal preset (light grey, sharper, reflections
+  kept), while the tiled meshes keep the shield's. The steel stays silver,
+  without the Metal preset's blue heat tint (see below).
+- **Same as shield**: the whole part follows the Tiles pattern, which leaves
+  steel clean but for a faint heat tint. This is what every part did before
+  the setting existed.
+
+Losket sorts the meshes by itself. A mesh is shield when at least two thirds
+of its surface lies on tiles of its texture, or when the mesh, its material
+or its texture is named after tiles (the word "tile" in the model's internal
+names, for shields whose seams are painted too faint to be read); anything
+else is bare metal. The sorting is per mesh: a single mesh that mixes tiles
+and steel is one or the other as a whole.
+
+The heat leaves its trace where it does on the real ship: on the leeward side
+of the nose, just behind the tiled cap, as two pale iridescent outlines (straw,
+pink, cyan) shaped like nested arches. They tint the reflection of the steel
+and fade a few metres aft; the flanks, the rear of the hull and the flaps keep
+bare steel. A mild re-entry leaves the outer outline only, a short one nothing.
+Losket finds the nose by measuring the parts that use the Tiles pattern.
+
+The setting is on for parts already placed, so a ship saved with the Tiles
+preset changes look on its steel; untick it to get the previous look back.
 
 Where the seams leak and which tile goes missing is drawn again for each
 part on every launch (and after an EVA cleaning), so two flights of the same
