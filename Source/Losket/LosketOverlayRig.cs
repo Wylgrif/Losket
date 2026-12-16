@@ -120,6 +120,23 @@ namespace Losket
 		/// la piece, 0 = tirages d'origine.</summary>
 		public float TileSeed;
 
+		/// <summary>Ombre de brulure : force de l'ombre portee par les autres
+		/// pieces, 0..1, 0 = aucune (la carte n'est pas lue) ; et tangente de
+		/// l'angle sous lequel le flux se referme derriere un obstacle.</summary>
+		public float ShadowGain;
+		public float ShadowSoft;
+
+		/// <summary>La carte d'ombre de la piece : la texture, la transformation
+		/// de SON espace motif vers la carte, l'etendue (xy en metres, z = un
+		/// texel en metres, w = profondeur maximale en metres), et vrai si la
+		/// texture est empaquetee sur 16 bits (carte de vol, LosketFlowMap.Pack)
+		/// plutot qu'en flottants (apercu de l'editeur). Voir LosketFlowShadow
+		/// et LosketFlightShadow.</summary>
+		public Texture ShadowMap;
+		public Matrix4x4 ShadowFromPattern;
+		public Vector4 ShadowExtent;
+		public bool ShadowPacked;
+
 		/// <summary>Valeurs par defaut raisonnables pour l'accumulation en vol.</summary>
 		public static BurnParams Defaults()
 		{
@@ -154,6 +171,8 @@ namespace Losket
 				TileLength = 1.5f,
 				TileFan = 6f,
 				TileEdgeWear = 1f,
+				ShadowGain = 0f,
+				ShadowSoft = 0.2f,
 			};
 		}
 	}
@@ -816,6 +835,15 @@ namespace Losket
 				m.SetFloat("_SpotCut", p.SpotCut);
 				m.SetFloat("_NoiseWarp", p.NoiseWarp);
 				m.SetFloat("_Matte", p.Matte);
+				var shadowed = p.ShadowGain > 0f && p.ShadowMap != null;
+				m.SetFloat("_ShadowGain", shadowed ? p.ShadowGain : 0f);
+				if (shadowed) {
+					m.SetFloat("_ShadowSoft", p.ShadowSoft);
+					m.SetTexture("_ShadowMap", p.ShadowMap);
+					m.SetMatrix("_ShadowFromPattern", p.ShadowFromPattern);
+					m.SetVector("_ShadowExtent", p.ShadowExtent);
+					m.SetFloat("_ShadowPacked", p.ShadowPacked ? 1f : 0f);
+				}
 
 				// Motif Tuiles : carte de joints de la texture de base, cuite une
 				// fois par texture (SeamMapFor), seulement quand le motif est en

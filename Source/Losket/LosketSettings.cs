@@ -116,6 +116,14 @@ namespace Losket
 			logBase = 10f, stepCount = 21, displayFormat = "F2")]
 		public float burnRate = 1f;
 
+		/// <summary>Force de l'ombre de brulure : ce qu'une piece abrite du
+		/// flux a la rentree reste propre, a sa silhouette (LosketFlightShadow).
+		/// 0 = pas d'ombre, et aucune carte n'est capturee ni enregistree.</summary>
+		[GameParameters.CustomFloatParameterUI("#LOC_Losket_Set_Shadow",
+			toolTip = "#LOC_Losket_Set_ShadowTip", minValue = 0f, maxValue = 1f,
+			stepCount = 21, displayFormat = "P0")]
+		public float burnShadow = 1f;
+
 		[GameParameters.CustomParameterUI("#LOC_Losket_Set_Dust",
 			toolTip = "#LOC_Losket_Set_DustTip")]
 		public bool dustByDefault = true;
@@ -197,6 +205,13 @@ namespace Losket
 		{
 			var s = Instance;
 			return s != null ? Mathf.Clamp(s.burnRate, 0.1f, 10f) : 1f;
+		}
+
+		/// <summary>Force de l'ombre de brulure, 0..1 ; 1 sans partie chargee.</summary>
+		public static float BurnShadow()
+		{
+			var s = Instance;
+			return s != null ? Mathf.Clamp01(s.burnShadow) : 1f;
 		}
 
 		/// <summary>Facteur de depot de la poussiere, 1 sans partie chargee.</summary>

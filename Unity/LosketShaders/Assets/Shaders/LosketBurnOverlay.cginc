@@ -93,6 +93,31 @@ float4 _RustPos, _RustNormal;
 // trouvee : la coulure part alors d'un point).
 float4 _RustTile;
 
+// Ombre de brulure : carte de profondeur du vaisseau vu depuis l'amont
+// (Hidden/Losket/FX/FlowDepth). Posee par materiau, parce que chaque piece
+// garde la sienne : celle de l'apercu dans l'editeur (LosketFlowShadow), celle
+// capturee au plus fort de la rentree en vol (LosketFlightShadow), qui reste
+// figee ensuite et que deux vaisseaux amarres n'ont pas en commun.
+//  _ShadowMap         : la carte ;
+//  _ShadowFromPattern : espace motif de la piece -> carte (xy en 0..1,
+//                       z = metres vers l'aval) ;
+//  _ShadowExtent      : xy = largeur et hauteur de la carte en metres,
+//                       z = taille d'un texel en metres, w = profondeur
+//                       maximale en metres (cartes empaquetees) ;
+//  _ShadowPacked      : 0 = profondeur en metres dans le rouge (texture
+//                       flottante de l'apercu) ; 1 = profondeur sur 16 bits,
+//                       octet fort dans le rouge, octet faible dans le vert,
+//                       65535 = vide (carte de vol, voir LosketFlowMap.Pack) ;
+//  _ShadowGain        : force de l'ombre (0 = pas d'ombre, rien n'est lu) ;
+//  _ShadowSoft        : tangente de l'angle sous lequel le flux se referme
+//                       derriere un obstacle (l'ombre s'adoucit et se comble
+//                       en s'eloignant de lui).
+sampler2D _ShadowMap;
+float4x4 _ShadowFromPattern;
+float4 _ShadowExtent;
+float _ShadowPacked;
+float _ShadowGain, _ShadowSoft;
+
 // Valeur de la suie en pleine couche : 1 - exp(-3), le plafond de la courbe
 // de saturation ci-dessous. Sert a ramener la couverture a 1.
 #define LOSKET_SOOT_FULL 0.9502
@@ -158,6 +183,102 @@ float vnoise(float3 p)
 		lerp(lerp(hash13(i + float3(0, 0, 1)), hash13(i + float3(1, 0, 1)), f.x),
 		     lerp(hash13(i + float3(0, 1, 1)), hash13(i + float3(1, 1, 1)), f.x), f.y),
 		f.z);
+}
+
+// --- Ombre de brulure ---
+// Part du flux qu'une AUTRE surface, plus en amont, arrete avant ce pixel :
+// 0 = plein vent, 1 = a l'abri. La carte ne connait que la premiere surface
+// rencontree par l'air ; tout ce qui est plus loin qu'elle est "derriere
+// quelque chose", y compris la face sous le vent d'une piece, qui est
+// derriere sa propre face au vent. Cette ombre propre n'est pas la notre :
+// le masque d'orientation (_Wrap) la traite deja, et laisse expres un peu de
+// suie contourner la piece. On ne garde donc que l'ombre PORTEE :
+//  - une face tournee vers le vent n'a rien d'elle-meme devant elle : toute
+//    occultation y est une ombre portee ;
+//  - un flanc (face rasante) voit sa propre silhouette couvrir la moitie du
+//    disque d'echantillonnage : on ne compte que ce qui depasse cette moitie
+//    (flanc d'un etage plus etroit que le bouclier qui le precede) ;
+//  - une face sous le vent ne recoit pas d'ombre portee (on ne sait pas la
+//    separer de son ombre propre).
+// Le flou croit avec la distance a l'obstacle, comme une penombre : derriere
+// une antenne l'ombre se comble en un metre, derriere un bouclier elle tient.
+// Profondeur de la premiere surface rencontree par le flux, en metres, a cet
+// endroit de la carte ; tres grande la ou la carte est vide.
+float FlowDepthAt(float2 uv)
+{
+	float4 t = tex2Dlod(_ShadowMap, float4(uv, 0, 0));
+	float d = t.r;
+	if (_ShadowPacked > 0.5) {
+		float v = dot(t.rg, float2(65280.0, 255.0)) / 65535.0;
+		d = v > 0.99997 ? 10000.0 : v * _ShadowExtent.w;
+	}
+	return d;
+}
+
+// sN : normale du maillage en espace motif, normee.
+float FlowShadow(float3 sPos, float3 sN)
+{
+	float3 f = mul(_ShadowFromPattern, float4(sPos, 1.0)).xyz;
+	float2 perMetre = 1.0 / max(_ShadowExtent.xy, 1e-3);
+	float texel = _ShadowExtent.z;
+	// Normale dans le repere de la carte, en metres : xy en travers, z vers
+	// l'aval. ndl : cosinus entre la normale et la direction d'ou vient le
+	// flux.
+	float3 nm = normalize(float3(
+		dot(_ShadowFromPattern[0].xyz, sN) * _ShadowExtent.x,
+		dot(_ShadowFromPattern[1].xyz, sN) * _ShadowExtent.y,
+		dot(_ShadowFromPattern[2].xyz, sN)));
+	float ndl = -nm.z;
+	// Chaque echantillon est compare au PLAN TANGENT du pixel, pas a sa seule
+	// profondeur : sur une face oblique, la surface voisine est plus en amont
+	// d'un cote sans rien abriter pour autant (une piece bombee se voilait le
+	// long de sa ligne de flux rasant). grade : metres de profondeur gagnes
+	// par metre en travers. Le plan n'a de sens que pour une face tournee
+	// vers le vent : il s'efface a l'approche du flux rasant, ou la marge
+	// reprend le relais (un texel y couvre beaucoup de profondeur) et ou
+	// l'ombre propre attendue, plus bas, absorbe le reste.
+	float facing = smoothstep(0.0, 0.25, ndl);
+	float2 grade = nm.xy / max(ndl, 0.12) * facing;
+	float slope = sqrt(saturate(1.0 - ndl * ndl)) / max(abs(ndl), 0.12);
+	float bias = 0.03 + texel * (2.0 + (1.0 - facing) * 1.5 * min(slope, 8.0));
+	// Rotation du disque par grain de 1,7 cm, fixe sur la piece : la penombre
+	// sort en grain de suie plutot qu'en contours repetes.
+	float phi = 6.2832 * hash13(floor(sPos * 60.0) + 3.7);
+
+	// 1) Distance moyenne aux obstacles alentour.
+	const float searchR = 0.6;
+	float sum = 0.0;
+	float count = 0.0;
+	[unroll] for (int k = 0; k < 8; k++) {
+		float a = k * 2.39996 + phi;
+		float2 o = float2(cos(a), sin(a)) * (sqrt((k + 0.5) / 8.0) * searchR);
+		float gap = f.z + dot(grade, o) - FlowDepthAt(f.xy + o * perMetre) - bias;
+		float hit = step(0.0, gap);
+		sum += gap * hit;
+		count += hit;
+	}
+	float centre = f.z - FlowDepthAt(f.xy) - bias;
+	sum += max(centre, 0.0);
+	count += step(0.0, centre);
+
+	float cast = 0.0;
+	[branch] if (count > 0.5) {
+		// 2) Part occultee, sur un disque qui s'elargit avec cette distance.
+		float radius = clamp(sum / count * _ShadowSoft, 1.5 * texel, searchR);
+		float occ = 0.0;
+		[unroll] for (int j = 0; j < 16; j++) {
+			float a = j * 2.39996 + phi;
+			float2 o = float2(cos(a), sin(a)) * (sqrt((j + 0.5) / 16.0) * radius);
+			float gap = f.z + dot(grade, o) - FlowDepthAt(f.xy + o * perMetre) - bias;
+			occ += saturate(gap / 0.04);
+		}
+		occ /= 16.0;
+		// Ombre propre attendue pour cette orientation : rien face au vent, un
+		// peu plus de la moitie du disque sur un flanc, tout sous le vent.
+		float self = 1.0 - smoothstep(-0.35, 0.45, ndl);
+		cast = saturate((occ - self) / max(1.0 - self, 0.3));
+	}
+	return cast;
 }
 
 // Trois valeurs par sommet de grille pour le prix d'un hash : sert de champ
@@ -620,7 +741,7 @@ float TileHole(TileFrame f, float3 sPos)
 // rust : couverture de la coulure de rouille (type vol 15), a part parce
 // qu'elle a sa propre couleur. hole : la tuile manquante a sa source.
 float TileGrime(float3 sPos, float2 uv, float3 n, float3 dw, float3 dl, float mask,
-                float3 sNormal, out float density, out float rust, out float hole)
+                float3 sNormal, float flowLit, out float density, out float rust, out float hole)
 {
 	density = 0.0;
 	rust = 0.0;
@@ -637,7 +758,9 @@ float TileGrime(float3 sPos, float2 uv, float3 n, float3 dw, float3 dl, float ma
 	// trois Blocks), 0,0001 a 0,003 sur leur inox (soudures).
 	density = saturate(TileSeam(uv, max(f.lod0, 6.0)) * LOSKET_SEAM_CAL * 40.0);
 	float soft = saturate((dot(n, dw) + 2.0) / 3.0);
-	float depMask = max(mask, soft * 0.6);
+	// flowLit : part du flux qui arrive (ombre de brulure) ; le depot transporte
+	// n'entre pas dans l'ombre d'une autre piece.
+	float depMask = max(mask, soft * 0.6 * flowLit);
 	// Type vol 15 : les coulures sont pleines des leur depart (les filaments
 	// ne les eteignent qu'a 40 %), et un voile blanc tres leger, par plaques
 	// d'un metre etirees par les filaments, salit le noir des tuiles.
@@ -705,6 +828,17 @@ Deposit ComputeDeposit(v2f i)
 		// epargnees.
 		float leading = smoothstep(0.05, 0.8, saturate(dot(n, dw)));
 		mask = saturate(mask * pow(proj, _Spread) + leading * 0.8);
+	}
+
+	// --- Ombre de brulure : ce qu'une autre piece abrite du flux reste
+	// propre. Apres le gradient, pour que la chauffe d'incidence (leading)
+	// soit a l'ombre elle aussi. ---
+	float flowLit = 1.0;
+	[branch] if (_ShadowGain > 0.001) {
+		flowLit = 1.0 - saturate(_ShadowGain) * FlowShadow(i.sPos, normalize(i.sNormal));
+		// Au carre : la suie sature vite (un quart de la dose noircit deja
+		// aux trois quarts), une penombre lineaire ne se verrait pas.
+		mask *= flowLit * flowLit;
 	}
 
 	// --- Tache localisee : gaussienne autour du point d'impact, en espace
@@ -800,7 +934,7 @@ Deposit ComputeDeposit(v2f i)
 	float tileRust = 0.0;
 	float tileHole = 0.0;
 	[branch] if (_Pattern > 1.5) {
-		grime = TileGrime(i.sPos, i.uv, n, dw, dl, mask, i.sNormal, tileDensity, tileRust, tileHole);
+		grime = TileGrime(i.sPos, i.uv, n, dw, dl, mask, i.sNormal, flowLit, tileDensity, tileRust, tileHole);
 	}
 	float soot = (1.0 - exp(-3.0 * grime)) * saturate(_SootGain);
 	// Coulure de rouille : une couche de plus, par-dessus le depot blanc.
@@ -835,7 +969,7 @@ Deposit ComputeDeposit(v2f i)
 	// du nez a la queue : son opacite suit la chauffe de ce bord (leeHeat) et
 	// non le seul masque, que le gradient d'etalement eteint vers l'aval et
 	// qui laissait la frange invisible sur les deux tiers arriere du flanc.
-	float heatMask = lerp(mask, max(mask, 0.35 * leeHeat), step(1.5, _Pattern));
+	float heatMask = lerp(mask, max(mask, 0.35 * leeHeat * flowLit), step(1.5, _Pattern));
 	d.temperA = temper.a * _TemperGain *
 		smoothstep(0.02, 0.25, heatMask * _BurnMag) * (1.0 - soot) * (1.0 - tileDensity);
 

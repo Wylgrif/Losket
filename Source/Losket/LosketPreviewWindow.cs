@@ -50,6 +50,14 @@ namespace Losket
 		/// brulure reste du cote au vent ; 0 = vaisseau en vrille, elle fait
 		/// le tour.</summary>
 		public static float Stability = 0.8f;
+		/// <summary>Ombre de brulure, 0..1 : force de l'ombre qu'une piece porte
+		/// sur celles qu'elle abrite du flux (LosketFlowShadow). 0 = sans.</summary>
+		public static float Shadow = 1f;
+		/// <summary>Angle, en degres, sous lequel le flux se referme derriere un
+		/// obstacle : plus il est grand, plus l'ombre s'adoucit et se comble vite
+		/// en s'eloignant de ce qui la porte.</summary>
+		public static float ShadowAngle = 11f;
+		public const float ShadowAngleMax = 30f;
 
 		public const float TemperatureMin = 300f;
 		public const float TemperatureMax = 1000f;
@@ -190,6 +198,12 @@ namespace Losket
 
 		private void Update()
 		{
+			// Carte d'ombre du flux, avant que les pieces ne se dessinent
+			// (leur LateUpdate).
+			if (LosketPreview.Shadow > 0f) {
+				LosketFlowShadow.RefreshEditor();
+			}
+
 			if (Time.realtimeSinceStartup < nextSurvey) {
 				return;
 			}
@@ -260,6 +274,16 @@ namespace Losket
 				LosketPreview.Stability.ToString("P0"));
 			LosketPreview.Stability = Mathf.Round(
 				GUILayout.HorizontalSlider(LosketPreview.Stability, 0f, 1f) * 20f) / 20f;
+
+			GUILayout.Label(Localizer.Format("#LOC_Losket_Preview_Shadow") + " : " +
+				LosketPreview.Shadow.ToString("P0"));
+			LosketPreview.Shadow = Mathf.Round(
+				GUILayout.HorizontalSlider(LosketPreview.Shadow, 0f, 1f) * 20f) / 20f;
+
+			GUILayout.Label(Localizer.Format("#LOC_Losket_Preview_ShadowAngle") + " : " +
+				LosketPreview.ShadowAngle.ToString("0") + "°");
+			LosketPreview.ShadowAngle = Mathf.Round(GUILayout.HorizontalSlider(
+				LosketPreview.ShadowAngle, 0f, LosketPreview.ShadowAngleMax));
 
 			GUILayout.Space(6f);
 			GUILayout.Label(Localizer.Format("#LOC_Losket_Preview_Parts", shown));
@@ -413,6 +437,7 @@ namespace Losket
 			if (instance == this) {
 				instance = null;
 			}
+			LosketFlowShadow.Release();
 			// Fenetre detruite avec la scene de l'editeur : l'apercu s'eteint.
 			LosketPreview.Set(false);
 		}

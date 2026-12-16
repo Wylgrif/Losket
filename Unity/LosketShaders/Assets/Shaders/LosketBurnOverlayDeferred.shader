@@ -43,6 +43,15 @@ Shader "Hidden/Losket/FX/BurnOverlayDeferred"
 		_RingMask ("Depot lateral (vide)", Range(0, 1)) = 0
 		_Matte ("Reflets eteints par le depot", Range(0, 1)) = 1
 
+		// Ombre de brulure : ce qu'une autre piece abrite du flux reste propre.
+		// Lue dans la carte de profondeur du flux (_ShadowMap), posee par le C#
+		// avec sa transformation : celle de l'apercu dans l'editeur, celle
+		// capturee a la rentree en vol. 0 = pas d'ombre, la carte n'est pas lue.
+		_ShadowMap ("Carte de profondeur du flux", 2D) = "white" {}
+		_ShadowPacked ("Carte empaquetee sur 16 bits (rouge, vert)", Range(0, 1)) = 0
+		_ShadowGain ("Force de l'ombre de brulure", Range(0, 1)) = 0
+		_ShadowSoft ("Ombre : tangente de l'angle de fermeture du flux", Range(0, 1)) = 0.2
+
 		_BurnDirW ("Direction du flux, espace monde", Vector) = (0, -1, 0, 0)
 		_BurnDirO ("Direction du flux, espace objet", Vector) = (0, -1, 0, 0)
 		_FlowMin ("Projection minimale du maillage sur le flux", Float) = -1

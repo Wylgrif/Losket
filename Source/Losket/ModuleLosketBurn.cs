@@ -73,6 +73,84 @@ namespace Losket
 		[KSPField(isPersistant = true)] public float patternWindowMin;
 		[KSPField(isPersistant = true)] public float patternWindowRange = -1f;
 
+		// --- Ombre de brulure (voir LosketFlightShadow) ---
+		// La carte de profondeur du vaisseau vu depuis le flux, capturee au plus
+		// fort de la rentree : son identifiant (vide = pas d'ombre), et le plus
+		// fort flux (W/m2) sous lequel cette piece en a pris une. La
+		// transformation de l'espace motif de la piece vers la carte et
+		// l'etendue de la carte sont enregistrees a la main (OnSave), en une
+		// ligne "shadowFrame" de seize nombres.
+
+		[KSPField(isPersistant = true)] public string shadowId = "";
+		[KSPField(isPersistant = true)] public float shadowPeak;
+
+		private Matrix4x4 shadowFrame = Matrix4x4.identity;
+		private Vector4 shadowExtent = Vector4.zero;
+		private LosketFlightShadow.Map shadowMap;
+
+		/// <summary>Donne a la piece la carte d'ombre que le vaisseau vient de
+		/// capturer. frame : espace motif de la piece -> carte.</summary>
+		public void SetShadow(LosketFlightShadow.Map map, Matrix4x4 frame, Vector4 extent, float peak)
+		{
+			shadowMap = map;
+			shadowId = map.Id;
+			shadowFrame = frame;
+			shadowExtent = extent;
+			shadowPeak = peak;
+		}
+
+		private const string ShadowFrameKey = "shadowFrame";
+
+		public override void OnSave(ConfigNode node)
+		{
+			base.OnSave(node);
+			if (string.IsNullOrEmpty(shadowId)) {
+				return;
+			}
+			var inv = System.Globalization.CultureInfo.InvariantCulture;
+			var text = new System.Text.StringBuilder(220);
+			for (var r = 0; r < 3; r++) {
+				for (var c = 0; c < 4; c++) {
+					text.Append(shadowFrame[r, c].ToString("R", inv)).Append(',');
+				}
+			}
+			text.Append(shadowExtent.x.ToString("R", inv)).Append(',')
+				.Append(shadowExtent.y.ToString("R", inv)).Append(',')
+				.Append(shadowExtent.z.ToString("R", inv)).Append(',')
+				.Append(shadowExtent.w.ToString("R", inv));
+			node.AddValue(ShadowFrameKey, text.ToString());
+			// Le fichier de la carte doit exister des qu'une sauvegarde le
+			// designe.
+			LosketFlightShadow.Flush(shadowId);
+		}
+
+		/// <summary>Relit la ligne "shadowFrame". Illisible ou absente : la
+		/// piece n'a pas d'ombre.</summary>
+		private void LoadShadowFrame(ConfigNode node)
+		{
+			if (string.IsNullOrEmpty(shadowId)) {
+				return;
+			}
+			var text = node.GetValue(ShadowFrameKey);
+			var fields = text != null ? text.Split(',') : null;
+			var values = new float[16];
+			var ok = fields != null && fields.Length == 16;
+			for (var i = 0; ok && i < 16; i++) {
+				ok = float.TryParse(fields[i], System.Globalization.NumberStyles.Float,
+					System.Globalization.CultureInfo.InvariantCulture, out values[i]);
+			}
+			if (!ok) {
+				shadowId = "";
+				shadowPeak = 0f;
+				return;
+			}
+			shadowFrame = Matrix4x4.identity;
+			for (var i = 0; i < 12; i++) {
+				shadowFrame[i / 4, i % 4] = values[i];
+			}
+			shadowExtent = new Vector4(values[12], values[13], values[14], values[15]);
+		}
+
 		// --- Enveloppe de depot (pieces deployables, voir LosketEnvelope) ---
 
 		[KSPField(isPersistant = true)] public int envState;
@@ -255,6 +333,9 @@ namespace Losket
 			patternWindowMin = 0f;
 			patternWindowRange = -1f;
 			envState = LosketEnvelope.None;
+			shadowId = "";
+			shadowPeak = 0f;
+			shadowMap = null;
 			tileSeed = NewTileSeed();
 		}
 
@@ -657,6 +738,7 @@ namespace Losket
 			if (node.HasValue("presetName")) {
 				loadedFromFile = true;
 			}
+			LoadShadowFrame(node);
 		}
 
 		/// <summary>
@@ -876,6 +958,8 @@ namespace Losket
 
 			dirAccum += flowPart * dq;
 			dose += dq;
+			// Le vaisseau chauffe : sa carte d'ombre se capture maintenant.
+			LosketFlightShadow.ReportHeating(vessel, (float)q);
 			LosketEnvelope.Track(part, stowage, ref envState, ref envMin, ref envMax, ref envTick);
 
 			if (++windowTick >= 30) {
@@ -1012,6 +1096,26 @@ namespace Losket
 			p.Wrap = Mathf.Lerp(2f, 1.3f, dirStrength);
 			p.DirPower = Mathf.Lerp(0.5f, 1.5f, dirStrength);
 
+			// Ombre portee par les autres pieces, lue dans la carte capturee au
+			// plus fort de la rentree. Elle s'efface quand la rentree a ete
+			// desordonnee : sans direction du flux, pas d'abri.
+			if (shadowId.Length > 0) {
+				var shadow = LosketSettings.BurnShadow() * Mathf.InverseLerp(0.4f, 0.8f, dirStrength);
+				if (shadow > 0f) {
+					if (shadowMap == null || shadowMap.Id != shadowId) {
+						shadowMap = LosketFlightShadow.Find(shadowId);
+					}
+					if (shadowMap != null && shadowMap.Texture != null) {
+						p.ShadowGain = shadow;
+						p.ShadowSoft = Mathf.Tan(LosketFlightShadow.ClosingAngle * Mathf.Deg2Rad);
+						p.ShadowMap = shadowMap.Texture;
+						p.ShadowPacked = shadowMap.Packed;
+						p.ShadowFromPattern = shadowFrame;
+						p.ShadowExtent = shadowExtent;
+					}
+				}
+			}
+
 			rig.Apply(p);
 		}
 
@@ -1103,6 +1207,16 @@ namespace Losket
 			// accumulee.
 			p.Wrap = Mathf.Lerp(2f, 1.3f, LosketPreview.Stability);
 			p.DirPower = Mathf.Lerp(0.5f, 1.5f, LosketPreview.Stability);
+			// Ombre de brulure : la carte du vaisseau vu depuis l'amont, tenue a
+			// jour par la fenetre d'apercu. Elle est dans le repere de la racine,
+			// comme le motif.
+			if (root != null && LosketFlowShadow.Ready) {
+				p.ShadowGain = LosketPreview.Shadow;
+				p.ShadowSoft = Mathf.Tan(LosketPreview.ShadowAngle * Mathf.Deg2Rad);
+				p.ShadowMap = LosketFlowShadow.Map;
+				p.ShadowFromPattern = LosketFlowShadow.FromPattern;
+				p.ShadowExtent = LosketFlowShadow.Extent;
+			}
 			rig.Apply(p);
 		}
 
