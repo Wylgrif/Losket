@@ -424,8 +424,66 @@ namespace Losket
 				if (source.GetComponentInParent<Part>() != part) {
 					continue;
 				}
+				// Interieur (IVA) vu a travers les hublots. ShineFix 2 copie la
+				// cabine SOUS la piece (objet "ShineFixInteriorRoot", couche 0,
+				// sans InternalModel) avec un shader qui ne la dessine que dans
+				// l'ouverture des hublots, et l'allume ou l'eteint selon la
+				// camera. Ce n'est pas la coque : recouverte sans cette decoupe,
+				// la cabine sortait de la piece en formes fantomes (tunnel
+				// d'ecoutille, cone au-dessus d'un sas), et chaque bascule
+				// rendait le rig perime — 5 <-> 43 overlays sur une capsule,
+				// 3 <-> 271 sur le cockpit M3X Shovel, reconstruits a chaque fois.
+				if (IsInterior(source)) {
+					continue;
+				}
 				result.Add(source);
 			}
+		}
+
+		/// <summary>Couche Unity de l'espace interieur de KSP (IVA).</summary>
+		private const int InternalSpaceLayer = 20;
+
+		private static readonly List<Material> materialScratch = new List<Material>();
+
+		/// <summary>
+		/// Debuts de noms des shaders qui ne dessinent un interieur qu'a
+		/// travers les hublots (ShineFix 2 : InteriorClip, InteriorTransparent,
+		/// WindowCrew, WindowDepth). Leur verre et leur coque (ShineFix/Glass,
+		/// ShineFix/DeferredHull) restent des surfaces de la piece.
+		/// </summary>
+		private static readonly string[] InteriorShaderPrefixes = {
+			"ShineFix/Interior",
+			"ShineFix/Window",
+		};
+
+		/// <summary>
+		/// Vrai si le renderer appartient a un interieur : porte par un
+		/// InternalModel ou un InternalProp de KSP, rendu dans la couche de
+		/// l'espace interieur, ou peint par un shader d'interieur decoupe aux
+		/// hublots (copie de cabine de ShineFix, accrochee a la piece).
+		/// </summary>
+		private static bool IsInterior(Renderer source)
+		{
+			if (source.gameObject.layer == InternalSpaceLayer ||
+			    source.GetComponentInParent<InternalModel>() != null ||
+			    source.GetComponentInParent<InternalProp>() != null) {
+				return true;
+			}
+			// Sans allocation : le recensement repasse a chaque test de peremption.
+			source.GetSharedMaterials(materialScratch);
+			for (var i = 0; i < materialScratch.Count; i++) {
+				var m = materialScratch[i];
+				if (m == null || m.shader == null) {
+					continue;
+				}
+				var sn = m.shader.name;
+				for (var p = 0; p < InteriorShaderPrefixes.Length; p++) {
+					if (sn.StartsWith(InteriorShaderPrefixes[p], StringComparison.Ordinal)) {
+						return true;
+					}
+				}
+			}
+			return false;
 		}
 
 		private static readonly List<Renderer> censusScratch = new List<Renderer>();
