@@ -469,6 +469,7 @@ namespace Losket
 		{
 			result.Clear();
 			CollectDecalNames(part, decalScratch);
+			LosketCanopy.CollectNames(part, canopyScratch);
 			foreach (var source in part.GetComponentsInChildren<Renderer>(false)) {
 				if (source == null) {
 					continue;
@@ -494,6 +495,11 @@ namespace Losket
 				// et leur longueur gonflait l'enveloppe de depot. On lit le
 				// composant ArrowPointer de KSP, pas le nom de l'objet.
 				if (source.GetComponent<ArrowPointer>() != null) {
+					continue;
+				}
+				// Voile et suspentes de parachute : pliees dans leur sac pendant
+				// la rentree, elles ne sont jamais marquees (issue #17).
+				if (LosketCanopy.IsUnder(source.transform, part.transform, canopyScratch)) {
 					continue;
 				}
 				// Quad de drapeau declare par un FlagDecal de la piece : un
@@ -601,6 +607,7 @@ namespace Losket
 
 		private static readonly List<Renderer> censusScratch = new List<Renderer>();
 		private static readonly List<string> decalScratch = new List<string>();
+		private static readonly List<string> canopyScratch = new List<string>();
 
 		/// <summary>Debut de la file de rendu Transparent d'Unity.</summary>
 		private const int TransparentQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
