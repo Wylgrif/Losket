@@ -212,6 +212,20 @@ namespace Losket
 		[KSPField(isPersistant = true)] public int tiledShieldSetup;
 		private const int TiledShieldSetup = 1;
 
+		// --- Config automatique de la piece (noeud LOSKET, voir LosketPartConfig) ---
+		// Vrai une fois que la piece a recu ses reglages d'origine : sa config
+		// si elle en a une, sinon le preregle des nouvelles pieces. Les choix
+		// du joueur ne sont plus touches ensuite. Enregistre, et recopie par
+		// Unity sur une copie (alt+clic, symetrie) : la copie garde le style de
+		// son modele au lieu de revenir a la config.
+		[KSPField(isPersistant = true)] public bool autoConfigured;
+
+		// --- Brulure posee dans l'editeur (outil de developpement) ---
+		// Vrai : la brulure que porte la piece vient de l'apercu de l'editeur
+		// (BakePreview) et survit au pas de tir, qui sinon remet toute
+		// piece a neuf. Retombe a faux au premier nettoyage.
+		[KSPField(isPersistant = true)] public bool bakedBurn;
+
 		/// <summary>Module "tuiles" du mod sur cette piece, null sur toutes les
 		/// autres, et ce qu'on retient de lui pour remplacer sa brulure.</summary>
 		private PartModule tiledDecal;
@@ -320,6 +334,7 @@ namespace Losket
 			hullRadius = -1f;
 			envState = LosketEnvelope.None;
 			tileSeed = NewTileSeed();
+			bakedBurn = false;
 		}
 
 		/// <summary>
@@ -473,9 +488,10 @@ namespace Losket
 			}
 
 			// Les pieces posees avant l'installation du mod (ou jamais editees)
-			// suivent le defaut global des reglages de partie.
+			// suivent le defaut global des reglages de partie, restreint par la
+			// config de la piece si elle en a une (noeud LOSKET).
 			if (string.IsNullOrEmpty(affectedBy)) {
-				affectedBy = LosketSettings.DefaultAffectedKey();
+				affectedBy = LosketPartConfig.Affected(part, LosketSettings.DefaultAffectedKey());
 			}
 
 			// Piece "tuiles" de Procedural Tiled Heatshield. La premiere fois que
@@ -500,6 +516,16 @@ namespace Losket
 				}
 			}
 
+			// Piece que Losket decouvre sans qu'elle sorte de la liste de
+			// l'editeur : vaisseau enregistre ou lance avant que le mod ne la
+			// connaisse, vaisseau cree par le jeu. Elle recoit la config de sa
+			// piece si elle en a une ; sinon elle garde Suie, comme avant. Une
+			// piece chargee avec ses reglages Losket n'est pas touchee.
+			if (!autoConfigured && !loadedFromFile && tiledDecal == null) {
+				autoConfigured = true;
+				ApplyPartConfig();
+			}
+
 			shader = LosketOverlayRig.FindForwardShader();
 
 			// Le diagnostic de rendu suit l'option "Curseurs de developpement".
@@ -511,8 +537,10 @@ namespace Losket
 				// tir est toujours propre. C'est aussi la garantie "recuperation
 				// = nettoyage" du cahier des charges, quel que soit le chemin par
 				// lequel le vaisseau revient dans l'editeur (inventaire, mods de
-				// construction, .craft sauve en vol).
-				if (vessel != null && vessel.situation == Vessel.Situations.PRELAUNCH) {
+				// construction, .craft sauve en vol). Seule exception : la brulure
+				// posee expres dans l'editeur depuis l'apercu (BakePreview), qui
+				// est la pour etre vue en vol.
+				if (vessel != null && vessel.situation == Vessel.Situations.PRELAUNCH && !bakedBurn) {
 					Clean();
 				}
 				// Piece propre qui n'est pas passee par le pas de tir (vaisseau
@@ -740,11 +768,13 @@ namespace Losket
 		}
 
 		/// <summary>
-		/// Preregle par defaut des reglages (LosketSettings.defaultPreset) pour
-		/// une piece que le joueur vient de sortir de la liste. Sans effet sur
-		/// une piece chargee depuis un fichier, qui garde le sien, ni sur une
-		/// piece "tuiles" de Procedural Tiled Heatshield, dont le defaut est le
-		/// preregle Tuiles (OnStart).
+		/// Reglages d'origine d'une piece que le joueur vient de sortir de la
+		/// liste : la config de la piece si elle en a une (noeud LOSKET, voir
+		/// LosketPartConfig), sinon le preregle par defaut des reglages
+		/// (LosketSettings.defaultPreset). Sans effet sur une piece chargee
+		/// depuis un fichier, qui garde les siens, ni sur une piece "tuiles" de
+		/// Procedural Tiled Heatshield, dont le defaut est le preregle Tuiles
+		/// (OnStart).
 		/// </summary>
 		public void ApplyDefaultPreset()
 		{
@@ -752,10 +782,55 @@ namespace Losket
 			    (LosketTiledShield.Active && LosketTiledShield.DecalOf(part) != null)) {
 				return;
 			}
-			var key = LosketSettings.DefaultPresetKey();
-			if (key != presetName) {
-				ApplyPreset(key);
+			ApplyAutomatic();
+		}
+
+		/// <summary>
+		/// Remet la piece aux reglages qu'elle aurait en sortant de la liste,
+		/// quels que soient les siens : sa config automatique, sinon le
+		/// preregle des nouvelles pieces (Tuiles pour une piece "tuiles" de
+		/// Procedural Tiled Heatshield). Vrai si c'est une config de piece qui
+		/// a ete appliquee.
+		/// </summary>
+		public bool ApplyAutomatic()
+		{
+			autoConfigured = true;
+			if (LosketTiledShield.Active && LosketTiledShield.DecalOf(part) != null) {
+				ApplyPreset(LosketKeys.PresetTiles);
+				return false;
 			}
+			// Une config qui ne nomme pas de preregle (seulement "Affecte par",
+			// ou la chaleur du jet) laisse a la piece celui des nouvelles pieces.
+			var config = LosketPartConfig.For(part);
+			if (config == null || config.Preset == null) {
+				var key = LosketSettings.DefaultPresetKey();
+				if (key != presetName) {
+					ApplyPreset(key);
+				}
+			}
+			if (config == null) {
+				return false;
+			}
+			config.ApplyTo(this);
+			return true;
+		}
+
+		/// <summary>Applique la config automatique de la piece, si elle en a
+		/// une. Vrai dans ce cas.</summary>
+		public bool ApplyPartConfig()
+		{
+			var config = LosketPartConfig.For(part);
+			if (config == null) {
+				return false;
+			}
+			config.ApplyTo(this);
+			return true;
+		}
+
+		/// <summary>Vrai si la piece a une config automatique.</summary>
+		public bool HasPartConfig
+		{
+			get { return LosketPartConfig.For(part) != null; }
 		}
 
 		/// <summary>Applique un preregle livre avec le mod, ou un preregle
@@ -929,7 +1004,7 @@ namespace Losket
 			// Suivi du pic de temperature de peau, meme hors accumulation de
 			// suie : le bleu de chauffe peut apparaitre sans noircissement.
 			var skin = (float)part.skinTemperature;
-			if (skin > peakSkinTemp) {
+			if (skin > peakSkinTemp && TemperCanForm()) {
 				peakSkinTemp = skin;
 			}
 
@@ -968,6 +1043,26 @@ namespace Losket
 				windowTick = 0;
 				RecomputePatternWindow();
 			}
+		}
+
+		/// <summary>
+		/// Le revenu est un film d'oxyde : sur un vrai metal il ne se forme que
+		/// la ou il y a de l'oxygene. Avec le reglage "oxygene requis", la piece
+		/// ne retient sa temperature de pointe (d'ou vient la teinte) que
+		/// lorsqu'elle chauffe dans une atmosphere qui en contient : une rentree
+		/// sur Duna ou Eve noircit sans bleuir, une chauffe dans le vide ne
+		/// laisse aucune teinte.
+		/// La regle joue au moment de la chauffe, pas au rendu : ce qui a ete
+		/// retenu sous oxygene reste, ou que le vaisseau aille ensuite.
+		/// </summary>
+		private bool TemperCanForm()
+		{
+			if (!LosketSettings.TemperNeedsOxygen()) {
+				return true;
+			}
+			var body = vessel.mainBody;
+			return body != null && body.atmosphere && body.atmosphereContainsOxygen &&
+			       vessel.staticPressurekPa > 0.0;
 		}
 
 		private int windowTick;
@@ -1047,8 +1142,11 @@ namespace Losket
 
 			// Reglage "tuiles de Procedural Tiled Heatshield" decoche : la
 			// brulure de ces tuiles est rendue au mod, la notre ne s'y dessine
-			// pas.
-			if (!BurnEnabled || mag < 0.02f || (DrivesTiles && !LosketTiledShield.Active)) {
+			// pas. Outil de developpement "limites des tuiles" : une piece au
+			// motif Tuiles garde son rig meme propre, pour montrer ce que le
+			// motif lit de sa texture.
+			var limits = pattern > 1.5f && LosketDev.TileLimits;
+			if (!BurnEnabled || (mag < 0.02f && !limits) || (DrivesTiles && !LosketTiledShield.Active)) {
 				if (rig != null) {
 					rig.Destroy();
 					rig = null;
@@ -1107,6 +1205,10 @@ namespace Losket
 			// l'irisation reglee par l'utilisateur ne joue que sur l'opacite.
 			p.PeakTemp = Mathf.Clamp01((SmoothedPeakTemp() - temperMin) / (temperMax - temperMin));
 			p.TemperGain = temperIntensity;
+			// Reglage "oxygene requis", piece qui n'a rien retenu : pas de revenu
+			// du tout, et un depot qui garde sa couleur jusqu'au bord.
+			p.NoTemper = p.PeakTemp <= 0f && LosketSettings.TemperNeedsOxygen();
+			p.TileDebug = limits;
 			p.Wrap = Mathf.Lerp(2f, 1.3f, dirStrength);
 			p.DirPower = Mathf.Lerp(0.5f, 1.5f, dirStrength);
 
@@ -1158,10 +1260,17 @@ namespace Losket
 		/// sur une piece que la brulure ne concerne pas ("Affecte par") : l'apercu
 		/// montre ce que le vol donnerait. Ni sur des tuiles rendues a Procedural
 		/// Tiled Heatshield (reglage decoche).
+		/// Apercu eteint, une piece qui porte une brulure posee (BakePreview) la
+		/// montre : c'est ce que le vaisseau aura sur le pas de tir.
 		/// </summary>
 		private void EditorPreviewUpdate()
 		{
-			if (!LosketPreview.Active || shader == null || !BurnEnabled ||
+			var preview = LosketPreview.Active;
+			var baked = !preview && bakedBurn && dose > 0f;
+			// Outil de developpement "limites des tuiles" : le rig d'une piece
+			// au motif Tuiles reste, sans depot, pour porter cette vue.
+			var limits = pattern > 1.5f && LosketDev.TileLimits;
+			if ((!preview && !baked && !limits) || shader == null || !BurnEnabled ||
 			    (DrivesTiles && !LosketTiledShield.Active)) {
 				if (rig != null) {
 					rig.Destroy();
@@ -1187,7 +1296,14 @@ namespace Losket
 					root.InverseTransformPoint(part.transform.position),
 					Quaternion.Inverse(root.rotation) * part.transform.rotation, Vector3.one);
 				float min, range;
-				if (LosketPreview.PatternWindow(out min, out range)) {
+				if (baked) {
+					// La fenetre relevee au moment de la pose.
+					if (patternWindowRange > 0f) {
+						p.UsePatternWindow = true;
+						p.PatternWindowMin = patternWindowMin;
+						p.PatternWindowRange = patternWindowRange;
+					}
+				} else if (preview && LosketPreview.PatternWindow(out min, out range)) {
 					p.UsePatternWindow = true;
 					p.PatternWindowMin = min;
 					p.PatternWindowRange = range;
@@ -1196,21 +1312,94 @@ namespace Losket
 					p.Hull = LosketPreview.Hull();
 				}
 			}
-			p.WorldFlowDir = LosketPreview.Direction(root != null ? root : part.transform);
-			p.BurnMag = LosketPreview.Burn;
 			// Comme en vol : pose du modele pour les maillages animes, sauf sur
 			// un deployable, que l'apercu montre tel qu'il est pose.
 			if (previewDeployable < 0) {
 				previewDeployable = LosketStowage.For(part) != null ? 1 : 0;
 			}
 			p.FreezePose = previewDeployable == 0;
-			p.PeakTemp = Mathf.Clamp01((LosketPreview.Temperature - temperMin) / (temperMax - temperMin));
 			p.TemperGain = temperIntensity;
 			// Les formules du vol, ou la stabilite se mesure sur la direction
 			// accumulee.
-			p.Wrap = Mathf.Lerp(2f, 1.3f, LosketPreview.Stability);
-			p.DirPower = Mathf.Lerp(0.5f, 1.5f, LosketPreview.Stability);
+			float stability;
+			if (baked) {
+				// L'etat pose sur la piece, lu comme le vol le lira.
+				stability = Mathf.Clamp01(dirAccum.magnitude / dose);
+				p.WorldFlowDir = part.transform.TransformDirection(
+					dirAccum.sqrMagnitude > 1e-6f ? dirAccum.normalized : Vector3.down);
+				p.BurnMag = BurnMag;
+				p.PeakTemp = Mathf.Clamp01((peakSkinTemp - temperMin) / (temperMax - temperMin));
+			} else {
+				stability = LosketPreview.Stability;
+				p.WorldFlowDir = LosketPreview.Direction(root != null ? root : part.transform);
+				// Apercu eteint (vue "limites des tuiles" seule) : aucun depot.
+				p.BurnMag = preview ? LosketPreview.Burn : 0f;
+				p.PeakTemp = Mathf.Clamp01((LosketPreview.Temperature - temperMin) / (temperMax - temperMin));
+			}
+			p.TileDebug = limits;
+			p.Wrap = Mathf.Lerp(2f, 1.3f, stability);
+			p.DirPower = Mathf.Lerp(0.5f, 1.5f, stability);
 			rig.Apply(p);
+		}
+
+		/// <summary>
+		/// Outil de developpement : pose sur la piece la brulure que montre
+		/// l'apercu de l'editeur, dans les champs memes que le vol remplit (dose,
+		/// direction, temperature de pointe, fenetre du gradient). Enregistree
+		/// avec le vaisseau, elle est gardee au pas de tir (bakedBurn) : le
+		/// vaisseau decolle deja brule, tel que l'apercu le montrait. La graine
+		/// du motif Tuiles n'est pas touchee, pour les memes tirages qu'a l'ecran.
+		/// Une piece que la brulure ne concerne pas reste propre. Vrai si la
+		/// piece porte une brulure posee a la sortie.
+		/// </summary>
+		public bool BakePreview()
+		{
+			ClearBake();
+			var root = LosketPreview.Root;
+			var burn = Mathf.Clamp(LosketPreview.Burn, 0f, 0.999f);
+			if (root == null || !BurnEnabled || burn < 0.02f) {
+				return false;
+			}
+			dose = -doseScale * Mathf.Log(1f - burn);
+			// Longueur relative de la direction accumulee = stabilite de la
+			// rentree, comme la mesure le rendu en vol.
+			dirAccum = part.transform.InverseTransformDirection(LosketPreview.Direction(root)) *
+			           (dose * Mathf.Clamp01(LosketPreview.Stability));
+			peakSkinTemp = LosketPreview.Temperature;
+			// Reperes d'un vol precedent (vaisseau enregistre en vol) : a
+			// reprendre sur le pas de tir, comme pour une piece neuve.
+			patternFrameSet = false;
+			hullRadius = -1f;
+			envState = LosketEnvelope.None;
+			patternWindowMin = 0f;
+			patternWindowRange = -1f;
+			float min, range;
+			if (LosketPreview.PatternWindow(out min, out range)) {
+				patternWindowMin = min;
+				patternWindowRange = range;
+			}
+			bakedBurn = true;
+			return true;
+		}
+
+		/// <summary>Retire la brulure posee par BakePreview, s'il y en a une.
+		/// Vrai dans ce cas.</summary>
+		public bool ClearBake()
+		{
+			if (!bakedBurn) {
+				return false;
+			}
+			dose = 0f;
+			peakSkinTemp = 0f;
+			dirAccum = Vector3.zero;
+			patternWindowMin = 0f;
+			patternWindowRange = -1f;
+			// Le repere du motif et celui de la coque sont a capturer en vol.
+			patternFrameSet = false;
+			hullRadius = -1f;
+			envState = LosketEnvelope.None;
+			bakedBurn = false;
+			return true;
 		}
 
 		// --- Rig de la piece, ou de ses tuiles ---

@@ -195,6 +195,16 @@ namespace Losket
 		private int skipped;
 		private float nextSurvey;
 
+		// Outil de developpement "apercu applique au vaisseau" : nombre de
+		// pieces qui portent une brulure posee, et dernier message. Les lignes
+		// de l'outil sont figees a la passe Layout.
+		private int baked;
+		private bool showBake;
+		private int shownBaked;
+		private string status = "";
+		private string shownStatus = "";
+		private float statusUntil;
+
 		public static void Show(bool on)
 		{
 			if (on && instance == null) {
@@ -219,11 +229,15 @@ namespace Losket
 			LosketVesselStyle.Collect(modules);
 			shown = 0;
 			skipped = 0;
+			baked = 0;
 			for (var i = 0; i < modules.Count; i++) {
 				if (modules[i].BurnEnabled) {
 					shown++;
 				} else {
 					skipped++;
+				}
+				if (modules[i].bakedBurn && modules[i].dose > 0f) {
+					baked++;
 				}
 			}
 			modules.Clear();
@@ -287,12 +301,48 @@ namespace Losket
 			GUILayout.Label(skipped > 0
 				? Localizer.Format("#LOC_Losket_Preview_Skipped", skipped) : " ");
 
+			// Outil de developpement : la brulure de l'apercu posee sur le
+			// vaisseau, dans les champs que le vol remplit. Enregistree avec
+			// lui, elle est gardee au lancement (ModuleLosketBurn.BakePreview).
+			if (Event.current.type == EventType.Layout) {
+				showBake = LosketSettings.DevUI();
+				shownBaked = baked;
+				shownStatus = Time.realtimeSinceStartup < statusUntil ? status : "";
+			}
+			if (showBake) {
+				GUILayout.Space(6f);
+				if (GUILayout.Button(Localizer.Format("#LOC_Losket_Preview_Bake"))) {
+					var n = LosketVesselStyle.BakePreview();
+					Say(n > 0
+						? Localizer.Format("#LOC_Losket_Preview_BakeDone", n)
+						: Localizer.Format("#LOC_Losket_Preview_BakeNone"));
+					nextSurvey = 0f;
+				}
+				GUI.enabled = shownBaked > 0;
+				if (GUILayout.Button(Localizer.Format("#LOC_Losket_Preview_Unbake"))) {
+					Say(Localizer.Format("#LOC_Losket_Preview_UnbakeDone",
+						LosketVesselStyle.ClearBake()));
+					nextSurvey = 0f;
+				}
+				GUI.enabled = true;
+				// Toujours la meme suite de controles : la ligne reste.
+				GUILayout.Label(!string.IsNullOrEmpty(shownStatus)
+					? shownStatus
+					: shownBaked > 0 ? Localizer.Format("#LOC_Losket_Preview_Baked", shownBaked) : " ");
+			}
+
 			GUILayout.Space(6f);
 			if (GUILayout.Button(Localizer.Format("#LOC_Losket_PreviewHide"))) {
 				LosketPreview.Set(false);
 			}
 
 			GUI.DragWindow();
+		}
+
+		private void Say(string message)
+		{
+			status = message;
+			statusUntil = Time.realtimeSinceStartup + 5f;
 		}
 
 		private static void Centered(string text)

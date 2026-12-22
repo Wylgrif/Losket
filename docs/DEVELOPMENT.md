@@ -346,3 +346,55 @@ versions of the unfolding: count overlapping texels instead. KSP's `GameEvents` 
 Checked off-game by running `LosketTileChart` in Unity batch mode on the
 mod's own cover meshes, with the real overlay shader:
 `docs/images/tuiles-en-relief.png` (hexagons, squares).
+
+**Automatic part configs.** `LosketPartConfig` reads a `LOSKET` node from
+`part.partInfo.partConfig`, the PART node as ModuleManager left it, so a part
+mod can ship its settings the way it ships a `VABORGANIZER` node and no module
+field has to be patched. Entries are cached by part name together with the
+node they were read from: a database reload replaces the node, and the entry
+is read again. The config is applied once per part, tracked by the persistent
+`autoConfigured` flag of `ModuleLosketBurn`: on `PartCreated` in the editor
+(`ApplyDefaultPreset`, where it wins over the preset of new parts), or in
+`OnStart` for a part that carries no Losket data (craft saved without the
+mod, vessel spawned by the game). A part loaded with its own Losket fields is
+never touched: `loadedFromFile`. Copies (alt-click, symmetry) inherit the flag
+with the style. `affectedBy` only restricts (`LosketPartConfig.Restrict`).
+`Patches/losket-sep.cfg` and `losket-kaiospace.cfg` are the shipped examples; `partConfigs = false` in
+`LOSKET_SETTINGS` turns the whole mechanism off.
+
+**Heat tint and oxygen.** The setting gates the accumulation, not the
+rendering: `ModuleLosketBurn.FixedUpdate` only raises `peakSkinTemp` while
+`TemperCanForm()` holds (body with `atmosphereContainsOxygen`, static pressure
+above zero). What was recorded under oxygen stays, in keeping with the rule
+that a deposit never depends on where the vessel is now. A part that recorded
+nothing renders with `BurnParams.NoTemper`: no tint, and soot that keeps its
+own colour to its edge instead of fading towards the tint of the LUT.
+
+**Ground colour.** `LosketGround` reads the vertex colours of the terrain
+quad under the vessel (`PQ.mesh`, found by the downward raycast that
+`LosketDustSource` already casts to tell terrain from buildings) and averages
+them. KSP colours its terrain per vertex (`PQSMod_VertexColorMap`,
+`PQSLandControl`, ...), so this is the body's colour map at that spot without
+lighting, shadows or atmosphere. Nothing is asked of the terrain generator:
+its build methods are private, and switching a live PQS to map-building mode
+would be intrusive. An all-white or all-black quad counts as "no data".
+`ToDust` desaturates, lightens and clamps the result into the range of the
+hand-written table. The table always wins; the sample is only used for bodies
+without a `LOSKET_BODY_DUST` node, and the last sample of each body is kept
+for storms met too high for the raycast. KSP runs in gamma space, so the
+numbers read from the mesh, the ones written in a cfg and the hex value shown
+by the picker are the same thing.
+
+**Developer tools.** Everything hangs on `LosketSettings.DevUI()`; the state
+lives in `LosketDev` and is not saved. The boxes of deployable parts are drawn
+with `GL` lines from `Camera.onPostRender` (no object is added to the scene),
+in part space, with no depth test. The tile limits view is a per-material
+float, `_TileDebug`, set by the rig on overlays of the Tiles pattern (1) and
+on meshes sorted as bare metal (2); the shader then replaces the deposit by
+the seam map and its coarse density, with the thresholds the heat tint cut
+uses. A clean part keeps its rig while the view is on. `BakePreview` writes
+the editor preview into the very fields the flight fills (`dose`, `dirAccum`,
+`peakSkinTemp`, pattern window) and sets the persistent `bakedBurn` flag,
+which is the one thing that lets a part skip the pre-launch `Clean()`; the
+pattern frame and the hull are left for the flight to capture, and the tile
+seed is untouched so the marks match what the editor showed.

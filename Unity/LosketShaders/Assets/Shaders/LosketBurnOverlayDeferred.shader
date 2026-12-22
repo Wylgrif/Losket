@@ -47,6 +47,9 @@ Shader "Hidden/Losket/FX/BurnOverlayDeferred"
 		// pas d'aplat de revenu, mais un film d'oxyde pale sur le dos du nez
 		// (LeeFilm), place par le repere de coque.
 		_LeeTemper ("Inox d'un vaisseau de tuiles", Range(0, 1)) = 0
+		// Vue de mise au point "limites des tuiles" : 0 eteinte, 1 surface au
+		// motif Tuiles, 2 maillage classe inox.
+		_TileDebug ("Vue de mise au point des tuiles", Range(0, 2)) = 0
 		_FilmDepth ("Film d'oxyde : force des lisieres", Range(0, 1)) = 0.17
 		_HullTip ("Coque : pointe (xyz), rayon (w)", Vector) = (0, 0, 0, 1)
 		_HullAxis ("Coque : axe vers le nez (xyz), connu (w)", Vector) = (0, 1, 0, 0)

@@ -25,7 +25,8 @@ namespace Losket
 		/// moment du depot.</summary>
 		public float KickRate { get; private set; }
 
-		/// <summary>Couleur du sol du corps survole (table par corps, cfg).</summary>
+		/// <summary>Couleur du sol du corps survole : table par corps (cfg),
+		/// sinon le sol lui-meme (LosketGround).</summary>
 		public Color GroundColor { get; private set; }
 
 		/// <summary>Verticale locale (monde), du sol vers le ciel.</summary>
@@ -87,7 +88,14 @@ namespace Losket
 			if (++stormTick % StormStride == 0 || body == null) {
 				var wasInStorm = StormIntensity > 0f;
 				StormIntensity = LosketStorms.Intensity(body, vessel.CoM);
-				StormColor = LosketBootstrap.GetDustColor(body);
+				// Astre sans couleur declaree : celle du sol sous le vaisseau, lue
+				// de plus haut que pour le souffle des moteurs (une tempete salit
+				// aussi en vol).
+				PQ stormQuad = null;
+				if (StormIntensity > 0f && LosketBootstrap.NeedsGroundSample(body)) {
+					stormQuad = LosketGround.QuadUnder(vessel, 5000f);
+				}
+				StormColor = LosketBootstrap.GetDustColor(body, stormQuad);
 				if (wasInStorm != StormIntensity > 0f) {
 					LosketBootstrap.Log("tempetes : " + vessel.vesselName +
 					                    (wasInStorm ? " sort de la tempete" : " entre dans une tempete (" +
@@ -123,10 +131,13 @@ namespace Losket
 			}
 			var up = (vessel.transform.position - body.position).normalized;
 			RaycastHit hit;
+			PQ quad = null;
 			if (Physics.Raycast(vessel.CoM + up * 2f, -up, out hit, 300f,
-				    1 << 15, QueryTriggerInteraction.Ignore) &&
-			    hit.collider.GetComponentInParent<PQ>() == null) {
-				return;
+				    LosketGround.TerrainMask, QueryTriggerInteraction.Ignore)) {
+				quad = hit.collider.GetComponentInParent<PQ>();
+				if (quad == null) {
+					return;
+				}
 			}
 
 			var pressureAtm = (float)(vessel.staticPressurekPa / 101.325);
@@ -182,7 +193,9 @@ namespace Losket
 			var vacuumFactor = 1f / (1f + 2f * pressureAtm);
 
 			KickRate = (thrust * vacuumFactor + rotorWash) * falloff;
-			GroundColor = LosketBootstrap.GetDustColor(body);
+			// Le morceau de terrain touche par le rayon sert aussi a lire la
+			// couleur du sol d'un astre qui n'a pas la sienne dans la table.
+			GroundColor = LosketBootstrap.GetDustColor(body, quad);
 			UpWorld = (vessel.transform.position - body.position).normalized;
 			VesselRef = vessel.CoM;
 			RadarAlt = alt;

@@ -54,6 +54,58 @@ namespace Losket
 			return modules.Count;
 		}
 
+		/// <summary>Remet chaque piece du vaisseau aux reglages qu'elle aurait
+		/// en sortant de la liste : sa config automatique (noeud LOSKET, voir
+		/// LosketPartConfig), sinon le preregle des nouvelles pieces. Renvoie
+		/// le nombre de pieces touchees ; configured : celles qui ont une
+		/// config.</summary>
+		public static int ApplyAutomatic(out int configured)
+		{
+			var modules = new List<ModuleLosketBurn>();
+			Collect(modules);
+			configured = 0;
+			for (var i = 0; i < modules.Count; i++) {
+				if (modules[i].ApplyAutomatic()) {
+					configured++;
+				}
+			}
+			Finish(modules);
+			return modules.Count;
+		}
+
+		/// <summary>Outil de developpement : pose sur tout le vaisseau la
+		/// brulure que montre l'apercu (ModuleLosketBurn.BakePreview). Renvoie
+		/// le nombre de pieces qui la portent.</summary>
+		public static int BakePreview()
+		{
+			var modules = new List<ModuleLosketBurn>();
+			Collect(modules);
+			var baked = 0;
+			for (var i = 0; i < modules.Count; i++) {
+				if (modules[i].BakePreview()) {
+					baked++;
+				}
+			}
+			Finish(modules);
+			return baked;
+		}
+
+		/// <summary>Retire la brulure posee par BakePreview. Renvoie le nombre
+		/// de pieces nettoyees.</summary>
+		public static int ClearBake()
+		{
+			var modules = new List<ModuleLosketBurn>();
+			Collect(modules);
+			var cleared = 0;
+			for (var i = 0; i < modules.Count; i++) {
+				if (modules[i].ClearBake()) {
+					cleared++;
+				}
+			}
+			Finish(modules);
+			return cleared;
+		}
+
 		/// <summary>Change le type de bouclier des pieces deja au preregle
 		/// Tuiles, et d'elles seules : meme effet que la ligne "Bouclier" du
 		/// menu de piece.</summary>
@@ -302,6 +354,17 @@ namespace Losket
 					PresetButton(builtIn[k]);
 				}
 				GUILayout.EndHorizontal();
+			}
+			// Reglages d'origine de chaque piece : sa config automatique si son
+			// mod (ou un patch) lui en donne une, sinon le preregle des
+			// nouvelles pieces.
+			if (GUILayout.Button(Localizer.Format("#LOC_Losket_Vessel_Auto"))) {
+				int configured;
+				var n = LosketVesselStyle.ApplyAutomatic(out configured);
+				Say(n > 0
+					? Localizer.Format("#LOC_Losket_Vessel_AutoApplied", n, configured)
+					: Localizer.Format("#LOC_Losket_Vessel_Empty"));
+				Survey();
 			}
 
 			// Type de bouclier du preregle Tuiles : comme dans le menu de

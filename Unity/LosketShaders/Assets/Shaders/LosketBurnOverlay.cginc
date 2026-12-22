@@ -68,6 +68,11 @@ float _SpotRadius, _SpotStretch, _SootGain, _SpotCut, _NoiseWarp;
 // piece au motif Tuiles, rendu dans le style du preregle Metal
 // (BurnParams.MetalParts, LosketOverlayRig.SurfaceKind).
 float _LeeTemper;
+// Vue de mise au point "limites des tuiles" (outil de developpement, voir
+// LosketDev.TileLimits) : le depot est remplace par ce que le motif Tuiles a
+// lu de la texture. 0 = eteinte ; 1 = surface au motif Tuiles ; 2 = maillage
+// que le C# a classe inox (LosketOverlayRig.SurfaceKind).
+float _TileDebug;
 
 // Repere de la coque, en espace motif, pour le film d'oxyde de l'inox
 // (LeeFilm) : _HullTip.xyz = pointe du nez sur l'axe, _HullTip.w = rayon de la
@@ -166,6 +171,7 @@ struct Deposit
 	float temperA;     // opacite du revenu, deja reduite sous la suie
 	fixed3 film;       // film d'oxyde de l'inox : facteur sur le reflet (1 = nu)
 	float cut;         // masque de decoupe x enveloppe de depot
+	float unlit;       // 1 : couleur rendue sans eclairage (vue de mise au point)
 };
 
 // Hash sans sinus (precision stable sur tous les GPU).
@@ -1021,6 +1027,35 @@ Deposit ComputeDeposit(v2f i)
 		d.cut *= 1.0 - smoothstep(0.0, 0.1, outside);
 	}
 
+	// --- Vue de mise au point : limites des tuiles ---
+	// A la place du depot. Sur une surface au motif Tuiles : les joints
+	// releves par la carte en trait cyan, les cases tuilees (ceramique, la ou
+	// le revenu est coupe : meme seuil que plus haut) en vert, le reste de la
+	// texture (inox peint sur la meme texture) en orange ; rouge quand la
+	// carte de joints manque (pas encore cuite, ou texture illisible). Un
+	// maillage que le C# a classe inox : violet.
+	d.unlit = 0.0;
+	[branch] if (_TileDebug > 0.5) {
+		fixed3 dbgArea = fixed3(0.7, 0.3, 1.0);
+		float dbgSeam = 0.0;
+		[branch] if (_TileDebug < 1.5) {
+			dbgArea = fixed3(1.0, 0.15, 0.15);
+			[branch] if (_SeamOn > 0.5) {
+				float2 dbgFw = max(abs(ddx(i.uv)), abs(ddy(i.uv))) * _SeamMap_TexelSize.zw;
+				float dbgLod = max(0.0, log2(max(max(dbgFw.x, dbgFw.y), 1e-4)));
+				dbgSeam = saturate(TileSeam(i.uv, dbgLod) * 2.0);
+				float dbgDens = saturate(TileSeam(i.uv, max(dbgLod, 6.0)) * LOSKET_SEAM_CAL * 40.0);
+				dbgArea = lerp(fixed3(1.0, 0.55, 0.1), fixed3(0.1, 0.8, 0.2),
+					smoothstep(0.07, 0.18, dbgDens));
+			}
+		}
+		d.col = lerp(dbgArea, fixed3(0.2, 1.0, 1.0), dbgSeam);
+		d.sootN = max(0.35, dbgSeam);
+		d.temperA = 0.0;
+		d.film = fixed3(1, 1, 1);
+		d.unlit = 1.0;
+	}
+
 	return d;
 }
 
@@ -1039,6 +1074,8 @@ fixed4 fragForward(v2f i) : SV_Target
 	// Eclairage minimal : ambiante + directionnelle principale.
 	float ndl = saturate(dot(d.n, _WorldSpaceLightPos0.xyz));
 	float3 light = ShadeSH9(float4(d.n, 1)) + _LightColor0.rgb * ndl;
+	// Vue de mise au point : couleurs telles quelles, lisibles a l'ombre.
+	light = lerp(light, float3(1, 1, 1), d.unlit);
 	fixed3 col = d.col * light;
 
 	// Film d'oxyde : dst * film. Le fondu alpha ne sait pas multiplier par une

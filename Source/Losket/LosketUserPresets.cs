@@ -64,6 +64,33 @@ namespace Losket
 			m.tileStyle = tileStyle;
 		}
 
+		/// <summary>Lit dans un noeud les valeurs de style qu'il porte, par-dessus
+		/// celles deja la ; les autres ne bougent pas. Vrai si au moins une a
+		/// ete lue. Sert aux fichiers de preregles et aux configs par piece
+		/// (LosketPartConfig), qui ne donnent souvent que quelques valeurs.</summary>
+		public bool ReadValues(ConfigNode n)
+		{
+			var any = false;
+			any |= n.TryGetValue("sootR", ref sootR);
+			any |= n.TryGetValue("sootG", ref sootG);
+			any |= n.TryGetValue("sootB", ref sootB);
+			any |= n.TryGetValue("temperIntensity", ref temperIntensity);
+			any |= n.TryGetValue("sharpness", ref sharpness);
+			any |= n.TryGetValue("streak", ref streak);
+			any |= n.TryGetValue("noiseScale", ref noiseScale);
+			any |= n.TryGetValue("pattern", ref pattern);
+			any |= n.TryGetValue("bleach", ref bleach);
+			any |= n.TryGetValue("matte", ref matte);
+			any |= n.TryGetValue("tileSize", ref tileSize);
+			any |= n.TryGetValue("tileLeak", ref tileLeak);
+			any |= n.TryGetValue("tileBroken", ref tileBroken);
+			any |= n.TryGetValue("tileLength", ref tileLength);
+			any |= n.TryGetValue("tileFan", ref tileFan);
+			any |= n.TryGetValue("tileEdgeWear", ref tileEdgeWear);
+			any |= n.TryGetValue("tileStyle", ref tileStyle);
+			return any;
+		}
+
 		public ConfigNode ToNode()
 		{
 			var n = new ConfigNode(NodeName);
@@ -111,23 +138,7 @@ namespace Losket
 			if (string.IsNullOrEmpty(s.name)) {
 				return null;
 			}
-			n.TryGetValue("sootR", ref s.sootR);
-			n.TryGetValue("sootG", ref s.sootG);
-			n.TryGetValue("sootB", ref s.sootB);
-			n.TryGetValue("temperIntensity", ref s.temperIntensity);
-			n.TryGetValue("sharpness", ref s.sharpness);
-			n.TryGetValue("streak", ref s.streak);
-			n.TryGetValue("noiseScale", ref s.noiseScale);
-			n.TryGetValue("pattern", ref s.pattern);
-			n.TryGetValue("bleach", ref s.bleach);
-			n.TryGetValue("matte", ref s.matte);
-			n.TryGetValue("tileSize", ref s.tileSize);
-			n.TryGetValue("tileLeak", ref s.tileLeak);
-			n.TryGetValue("tileBroken", ref s.tileBroken);
-			n.TryGetValue("tileLength", ref s.tileLength);
-			n.TryGetValue("tileFan", ref s.tileFan);
-			n.TryGetValue("tileEdgeWear", ref s.tileEdgeWear);
-			n.TryGetValue("tileStyle", ref s.tileStyle);
+			s.ReadValues(n);
 			return s;
 		}
 	}

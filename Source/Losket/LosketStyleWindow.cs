@@ -27,6 +27,7 @@ namespace Losket
 		private Vector2 presetScroll;
 		private string status = "";
 		private float statusUntil;
+		private bool showAutomatic;
 
 		public static void Open(ModuleLosketBurn module)
 		{
@@ -160,6 +161,15 @@ namespace Losket
 					}
 				}
 				GUILayout.EndHorizontal();
+			}
+			// La piece a une config automatique (noeud LOSKET) : un bouton pour
+			// y revenir. Fige a la passe Layout, comme tout controle facultatif.
+			if (Event.current.type == EventType.Layout) {
+				showAutomatic = m.HasPartConfig;
+			}
+			if (showAutomatic && GUILayout.Button(Localizer.Format("#LOC_Losket_Vessel_Auto"))) {
+				m.ApplyAutomatic();
+				MonoUtilities.RefreshPartContextWindow(m.part);
 			}
 
 			DrawUserPresets(m);

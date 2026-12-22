@@ -30,6 +30,14 @@ take it from the parts list, instead of Soot: any built-in preset or one you
 saved. It only concerns parts placed from then on. For a craft you have
 already built, use the **Whole vessel** window described below.
 
+**Heat tint needs oxygen** (off by default) ties the heat tint to the air a
+part heats up in. The straw-to-blue tint of scorched metal is an oxide film,
+so with the box ticked a part only takes it when it heats up in an atmosphere
+that contains oxygen (Kerbin, Laythe). Re-entry on other worlds still blackens
+the part, without the tint, and heat taken in vacuum leaves no tint either.
+Tint a part already has stays, wherever the vessel goes next. Engine exhaust
+marks keep theirs.
+
 Everything else is per part, in the editor. Right-click a part and look for the
 Losket group:
 
@@ -78,12 +86,16 @@ Losket group:
   **Affected by** on every part and opens the preview. To spread a Custom look instead, tune one part in its Advanced
   settings window and click **Apply to the whole vessel** there. Each part
   still keeps its own setting afterwards, and parts added later start with
-  the default preset.
+  the default preset. **Automatic (part configs)** puts every part back to
+  the settings it had when it left the parts list, see
+  [Automatic part configs](#automatic-part-configs).
 - Exhaust: scorching / no heat — on engine parts only. Propellers, turboprops
   and lift fans are guessed from their part name and start as "no heat", so
   their wash leaves no soot or heat tint on the fuselage; jets and rockets
   start as "scorching". Click to override either way. Modders can also set
-  `exhaustHeat = hot` or `cold` on the ModuleLosketExhaust module.
+  `exhaustHeat = hot` or `cold` in the part's `LOSKET` node (see
+  [Automatic part configs](#automatic-part-configs)) or on the
+  ModuleLosketExhaust module.
 
 In flight the same group reports how much scorching and dust the part has
 accumulated, as a percentage.
@@ -91,12 +103,72 @@ accumulated, as a percentage.
 Defaults apply to newly placed parts only. Changing them does not touch parts
 that are already on the craft.
 
+## Automatic part configs
+
+A part can come with its own Losket settings, so that it is already set up
+when it leaves the parts list. They live in a `LOSKET` node inside the `PART`,
+written by the part's own mod or added by a ModuleManager patch, the same way
+a VAB Organizer category is:
+
+```
+@PART[myPart]:NEEDS[Losket]
+{
+    %LOSKET
+    {
+        %preset = Tiles
+        %tileShield = Flight15
+        %metalParts = true
+    }
+}
+```
+
+Every key is optional, one key per line:
+
+- `preset`: a built-in preset, `Soot`, `SootGrey`, `Natural`, `Metal`,
+  `Tiles` or `Streaks`.
+- `tileShield`: heat shield type of the Tiles preset, `Flight15` or
+  `Flight13`.
+- `metalParts`: with the Tiles pattern, `true` if the meshes without tiles
+  burn as bare metal, `false` if they follow the shield (see [Tiles](#tiles)).
+- `affectedBy`: `None`, `Burn`, `Dust` or `Both`. It can only narrow the
+  player's own default: a part never gets an effect the player turned off.
+- `exhaustHeat`: `hot` or `cold`, for engines whose part name does not give
+  them away (see [Engine exhaust](#engine-exhaust)).
+- any value of a saved preset file (`sootR`, `sootG`, `sootB`,
+  `temperIntensity`, `sharpness`, `streak`, `noiseScale`, `pattern`, `bleach`,
+  `matte`, `tileSize`, `tileLeak`, `tileBroken`, `tileLength`, `tileFan`,
+  `tileEdgeWear`, `tileStyle`): it replaces the preset's value, and the part
+  shows as Custom.
+
+The config is applied once, when Losket first meets the part: taken from the
+parts list, or loaded from a craft saved without Losket. It wins over **Preset
+of new parts**. After that the settings are the player's. The **Automatic
+(part configs)** button of the Whole vessel window puts every part back to its
+config, or to the preset of new parts when it has none; the Advanced settings
+window of a part that has a config has the same button for that part alone.
+A value Losket does not know is ignored and reported in `KSP.log`, which also
+says at startup how many parts carry a config.
+
+Losket ships two such files, for Starship Expansion Project and KaioSpace:
+`losket-sep.cfg` and `losket-kaiospace.cfg` in `GameData/Losket/Patches`.
+Their values are written with `&`, so a value that a part's own `LOSKET` node already sets is left alone. To ignore every part config, set
+`partConfigs = false` in `GameData/Losket/Configs/losket-settings.cfg`.
+
 ## Dust colour
 
 Dust takes the colour of the ground below the vessel, from a table in
-`GameData/Losket/Configs/dust-colors.cfg` rather than by sampling the terrain. All
-stock bodies are covered. Bodies with no entry fall back to a neutral grey-brown.
-Untick **Dust colour per body** in the Losket settings to use that grey-brown
+`GameData/Losket/Configs/dust-colors.cfg`. All stock bodies are covered.
+
+For a body with no entry (a planet pack without a Losket patch), Losket reads
+the colour of the terrain under the vessel and turns it into a dust tint,
+duller and lighter than the ground itself. This is an approximation. It reads
+the body's own terrain colours, so it does not follow a mod that repaints the
+ground with its own textures, and a body whose terrain carries no colours
+falls back to a neutral grey-brown. Set `groundSampling = false` in
+`GameData/Losket/Configs/losket-settings.cfg` to use that grey-brown for every
+unlisted body, as before version 1.2.3.
+
+Untick **Dust colour per body** in the Losket settings to use the grey-brown
 everywhere: it matches the dust cloud raised by Volumetric Ground FX.
 
 Planet packs can add their own bodies with a ModuleManager patch:
@@ -108,6 +180,10 @@ LOSKET_BODY_DUST
     color = 0.5, 0.4, 0.3
 }
 ```
+
+The colour is written `r, g, b` (0 to 1) or `#RRGGBB`. The ground colour
+picker of the [developer tools](#developer-tools) shows the value for the
+ground under your vessel and copies the node for you.
 
 One key per line: KSP only splits a line at its first `=`, so a node written
 on a single line is not read. Losket still recognises the old one-line form,
@@ -347,6 +423,36 @@ image, so a reflection can only be hidden by covering it: a full matte layer
 is opaque, a partial one lets the reflection through in proportion, and a
 *Kept* deposit stays slightly see-through so the shine below shows.
 
+## Developer tools
+
+Ticking **Developer sliders** in the Losket settings also unlocks a few tools
+for people who write configs or work on the mod. A **Developer tools...**
+button then appears in the toolbar window:
+
+- **Ground colour under the vessel** (in flight): the colour of the terrain
+  below the vessel, the dust colour Losket derives from it, and the colour
+  configured for the body if it has one, each with its hex value and a
+  **Copy** button. **Copy a LOSKET_BODY_DUST node** puts a ready-made node
+  for the body in the clipboard.
+- **Show the boxes of deployable parts**, in flight and in the editor: the
+  box of every solar panel, antenna, radiator and parachute, outside which a
+  part marked while stowed stays clean (see
+  [Deployable parts](#deployable-parts)). Orange, yellow and pink are the
+  boxes recorded for scorching, dust and exhaust marks; white is a part with
+  nothing recorded, shown with the box it would get now; grey is a part
+  marked while deployed, which is no longer clipped until it is cleaned.
+- **Show tile limits**: on parts that use the Tiles pattern, the deposit is
+  replaced by what Losket read from the texture. Seams are cyan, tiled areas
+  green, areas of the same texture without tiles orange, meshes sorted as
+  bare metal purple, and red means no seam map could be made.
+
+With the same box ticked, the preview window of the editor gets an **Apply to
+the vessel** button. It writes the scorching shown by the preview onto the
+parts: saved with the craft and kept at launch, so the vessel lifts off
+already scorched. From then on it is ordinary scorching, which flights add to
+and an engineer can clean. **Remove applied scorching** takes it off again.
+Parts added or changed afterwards are not updated: apply again.
+
 ## Compatibility
 
 Tested against Deferred, Restock, TURD and TexturesUnlimited (version 1.6.0.26 and later for better behavior), ShineFix, and
@@ -354,7 +460,8 @@ against modded parts.
 
 ## Languages
 
-English, French and Simplified Chinese. Adding a language means duplicating a
+English, French, Simplified Chinese and Russian (the Russian text is a machine
+translation waiting for a native reader). Adding a language means duplicating a
 block in `GameData/Losket/Localization/losket.cfg` and translating it; no code
 changes are involved.
 

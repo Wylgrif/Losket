@@ -116,6 +116,14 @@ namespace Losket
 			logBase = 10f, stepCount = 21, displayFormat = "F2")]
 		public float burnRate = 1f;
 
+		/// <summary>Le revenu (bleu de chauffe) est un film d'oxyde : coche, il
+		/// ne se forme que lorsque la piece chauffe dans une atmosphere qui
+		/// contient de l'oxygene (Kerbin, Laythe). Decoche (defaut), il suit la
+		/// temperature partout, comme avant. Voir ModuleLosketBurn.TemperCanForm.</summary>
+		[GameParameters.CustomParameterUI("#LOC_Losket_Set_TemperOxygen",
+			toolTip = "#LOC_Losket_Set_TemperOxygenTip")]
+		public bool temperNeedsOxygen = false;
+
 		[GameParameters.CustomParameterUI("#LOC_Losket_Set_Dust",
 			toolTip = "#LOC_Losket_Set_DustTip")]
 		public bool dustByDefault = true;
@@ -199,6 +207,22 @@ namespace Losket
 			return s != null ? Mathf.Clamp(s.burnRate, 0.1f, 10f) : 1f;
 		}
 
+		/// <summary>Vrai si le revenu ne se forme que sous une atmosphere qui
+		/// contient de l'oxygene. Faux sans partie chargee.</summary>
+		public static bool TemperNeedsOxygen()
+		{
+			var s = Instance;
+			return s != null && s.temperNeedsOxygen;
+		}
+
+		/// <summary>Vrai si les outils de developpement sont demandes (case
+		/// "Curseurs de developpement"). Faux sans partie chargee.</summary>
+		public static bool DevUI()
+		{
+			var s = Instance;
+			return s != null && s.interfaceDev;
+		}
+
 		/// <summary>Facteur de depot de la poussiere, 1 sans partie chargee.</summary>
 		public static float DustRate()
 		{
@@ -216,7 +240,8 @@ namespace Losket
 		}
 
 		/// <summary>Vrai si la poussiere prend la couleur de l'astre (table de
-		/// dust-colors.cfg), faux pour le gris-brun par defaut partout.</summary>
+		/// dust-colors.cfg, ou sol echantillonne pour un astre qui n'y est
+		/// pas), faux pour le gris-brun par defaut partout.</summary>
 		public static bool DustBodyColors()
 		{
 			var s = Instance;

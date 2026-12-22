@@ -25,6 +25,7 @@ namespace Losket
 		// controles).
 		private bool choosingPreset;
 		private bool showPresetChoices;
+		private bool showDevTools;
 		private string[] presetKeys = new string[0];
 		private string[] presetLabels = new string[0];
 
@@ -83,6 +84,8 @@ namespace Losket
 					Localizer.Format("#LOC_Losket_Set_Burn"));
 				settings.burnRate = RateSlider("#LOC_Losket_Set_BurnRate", settings.burnRate);
 				DefaultPresetRow(settings);
+				settings.temperNeedsOxygen = GUILayout.Toggle(settings.temperNeedsOxygen,
+					Localizer.Format("#LOC_Losket_Set_TemperOxygen"));
 				GUILayout.Space(6f);
 				settings.dustByDefault = GUILayout.Toggle(settings.dustByDefault,
 					Localizer.Format("#LOC_Losket_Set_Dust"));
@@ -111,6 +114,16 @@ namespace Losket
 				}
 				settings.interfaceDev = GUILayout.Toggle(settings.interfaceDev,
 					Localizer.Format("#LOC_Losket_Set_DevUI"));
+				// Les outils de developpement (pipette du sol, boites des pieces
+				// deployables, limites des tuiles) ont leur fenetre. Bouton fige
+				// a la passe Layout : la case juste au-dessus le fait apparaitre
+				// en cours de passe.
+				if (Event.current.type == EventType.Layout) {
+					showDevTools = settings.interfaceDev;
+				}
+				if (showDevTools && GUILayout.Button(Localizer.Format("#LOC_Losket_Dev_Open"))) {
+					LosketDevWindow.Toggle();
+				}
 				GUILayout.Space(6f);
 				GUILayout.Label(Localizer.Format("#LOC_Losket_Set_Note"));
 			}

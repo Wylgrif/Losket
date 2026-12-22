@@ -50,19 +50,73 @@ namespace Losket
 		/// de poussiere. Voir Configs/losket-settings.cfg. 0 = partout.</summary>
 		public static float DustMinPressureAtm { get; private set; }
 
+		/// <summary>Faux : les noeuds LOSKET des pieces (LosketPartConfig) sont
+		/// ignores. Voir Configs/losket-settings.cfg, partConfigs.</summary>
+		public static bool PartConfigs { get; private set; }
+
+		/// <summary>Faux : un astre sans noeud LOSKET_BODY_DUST garde le
+		/// gris-brun par defaut au lieu de la couleur de son sol (LosketGround).
+		/// Voir Configs/losket-settings.cfg, groundSampling.</summary>
+		public static bool GroundSampling { get; private set; }
+
 		/// <summary>Couleur de la poussiere du corps, depuis les noeuds
-		/// LOSKET_BODY_DUST (voir Configs/dust-colors.cfg). Le gris-brun par
-		/// defaut si le corps n'a pas d'entree ou si le joueur a decoche la
-		/// couleur par astre dans les reglages. Lue a chaque mise a jour de
-		/// la source : le reglage agit sur les depots a venir, la teinte deja
-		/// accumulee sur une piece reste celle de son depot.</summary>
-		public static Color GetDustColor(CelestialBody body)
+		/// LOSKET_BODY_DUST (voir Configs/dust-colors.cfg). Sans entree pour
+		/// le corps, la couleur de son sol sous le vaisseau (quad : le
+		/// morceau de terrain survole, voir LosketGround), ou la derniere
+		/// relevee sur ce corps. Le gris-brun par defaut si rien de tout cela
+		/// n'existe, ou si le joueur a decoche la couleur par astre dans les
+		/// reglages. Lue a chaque mise a jour de la source : le reglage agit
+		/// sur les depots a venir, la teinte deja accumulee sur une piece reste
+		/// celle de son depot.</summary>
+		public static Color GetDustColor(CelestialBody body, PQ quad = null)
 		{
+			if (body == null || !LosketSettings.DustBodyColors()) {
+				return DefaultDustColor;
+			}
 			Color color;
-			return body != null && LosketSettings.DustBodyColors() &&
-			       dustColors.TryGetValue(body.bodyName, out color)
-				? color
-				: DefaultDustColor;
+			if (dustColors.TryGetValue(body.bodyName, out color)) {
+				return color;
+			}
+			return GroundSampling ? LosketGround.DustFor(body, quad, DefaultDustColor) : DefaultDustColor;
+		}
+
+		/// <summary>Couleur declaree pour le corps par un noeud
+		/// LOSKET_BODY_DUST, quel que soit le reglage du joueur. Faux s'il n'en
+		/// a pas.</summary>
+		public static bool TryGetConfiguredDust(CelestialBody body, out Color color)
+		{
+			color = DefaultDustColor;
+			return body != null && dustColors.TryGetValue(body.bodyName, out color);
+		}
+
+		/// <summary>Vrai si la poussiere de ce corps demande de lire son sol :
+		/// couleur par astre demandee, et pas d'entree dans la table.</summary>
+		public static bool NeedsGroundSample(CelestialBody body)
+		{
+			return body != null && GroundSampling && LosketSettings.DustBodyColors() &&
+			       !dustColors.ContainsKey(body.bodyName);
+		}
+
+		/// <summary>
+		/// Lit une couleur de config : "r, g, b" (0 a 1), ou "#RRGGBB" comme
+		/// la donne la pipette des outils de developpement.
+		/// </summary>
+		internal static bool TryParseColor(string text, out Color color)
+		{
+			color = DefaultDustColor;
+			if (string.IsNullOrEmpty(text)) {
+				return false;
+			}
+			text = text.Trim();
+			if (text.StartsWith("#", StringComparison.Ordinal)) {
+				return ColorUtility.TryParseHtmlString(text, out color);
+			}
+			try {
+				color = ConfigNode.ParseColor(text);
+				return true;
+			} catch (Exception) {
+				return false;
+			}
 		}
 
 		/// <summary>Recupere un shader du bundle par son nom, ou null s'il est absent.</summary>
@@ -91,21 +145,34 @@ namespace Losket
 			LoadTemperLut();
 			LoadDustColors();
 			LoadSettings();
+			LosketPartConfig.LogSummary();
 		}
 
 		private void LoadSettings()
 		{
 			DustMinPressureAtm = 0.01f;
+			PartConfigs = true;
+			GroundSampling = true;
 			foreach (var node in GameDatabase.Instance.GetConfigNodes("LOSKET_SETTINGS")) {
 				float value = 0f;
 				if (node.TryGetValue("dustMinPressureAtm", ref value)) {
 					DustMinPressureAtm = Mathf.Max(0f, value);
+				}
+				var flag = true;
+				if (node.TryGetValue("partConfigs", ref flag)) {
+					PartConfigs = flag;
+				}
+				if (node.TryGetValue("groundSampling", ref flag)) {
+					GroundSampling = flag;
 				}
 				LosketStorms.LoadConfig(node);
 			}
 			LosketStorms.LoadLayers();
 			Log("poussiere soulevee a partir de " + DustMinPressureAtm.ToString("0.###") +
 			    " atm" + (DustMinPressureAtm <= 0f ? " (vide compris)" : ""));
+			if (!GroundSampling) {
+				Log("couleur du sol non echantillonnee (LOSKET_SETTINGS, groundSampling)");
+			}
 		}
 
 		/// <summary>
@@ -152,9 +219,10 @@ namespace Losket
 					LogWarning("noeud LOSKET_BODY_DUST incomplet ignore (body=" + body + ")");
 					continue;
 				}
-				try {
-					dustColors[body] = ConfigNode.ParseColor(colorText);
-				} catch (Exception) {
+				Color parsed;
+				if (TryParseColor(colorText, out parsed)) {
+					dustColors[body] = parsed;
+				} else {
 					LogWarning("couleur illisible pour LOSKET_BODY_DUST " + body + " : " + colorText);
 				}
 			}

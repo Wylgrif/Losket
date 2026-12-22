@@ -56,10 +56,11 @@ namespace Losket
 		[KSPField] public float airBreathingRate = 0.1f;
 
 		/// <summary>
-		/// Chaleur du jet des moteurs de la piece : "auto" (defaut) devine
-		/// d'apres le nom de la piece et de ses modules (helice, turboprop,
-		/// soufflante = froid), "hot" ou "cold" forcent. Surchargable par
-		/// ModuleManager pour les pieces mal devinees. Un moteur froid ne
+		/// Chaleur du jet des moteurs de la piece : "auto" (defaut) suit la
+		/// config automatique de la piece si elle en a une (noeud LOSKET,
+		/// exhaustHeat), sinon devine d'apres le nom de la piece et de ses
+		/// modules (helice, turboprop, soufflante = froid) ; "hot" ou "cold"
+		/// forcent. Surchargable par ModuleManager pour les pieces mal devinees. Un moteur froid ne
 		/// marque ni les autres pieces ni sa propre tuyere ; les moteurs
 		/// electriques (ioniques) sont froids quoi qu'il arrive.
 		/// </summary>
@@ -193,7 +194,12 @@ namespace Losket
 			} else if (string.Equals(exhaustHeat, "hot", System.StringComparison.OrdinalIgnoreCase)) {
 				coldEngines = false;
 			} else {
-				coldEngines = LooksLikePropeller(part);
+				// "auto" : la config automatique de la piece (noeud LOSKET,
+				// exhaustHeat) passe avant ce que son nom laisse deviner.
+				var config = LosketPartConfig.For(part);
+				coldEngines = config != null && config.ExhaustHeat != null
+					? config.ExhaustHeat == "cold"
+					: LooksLikePropeller(part);
 			}
 
 			var hasHotEngine = false;

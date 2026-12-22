@@ -17,6 +17,18 @@ namespace Losket
 		/// toujours de PeakTemp via la LUT : c'est la physique qui colore.</summary>
 		public float TemperGain;
 
+		/// <summary>Vrai : aucun revenu, et le depot garde sa propre couleur
+		/// jusqu'a son bord au lieu de fondre vers la teinte du revenu. C'est
+		/// une piece qui a chauffe sans oxygene, avec le reglage "oxygene
+		/// requis" (ModuleLosketBurn.TemperCanForm).</summary>
+		public bool NoTemper;
+
+		/// <summary>Outil de developpement "limites des tuiles" : sur une piece
+		/// au motif Tuiles, le depot est remplace par ce que le motif a lu de la
+		/// texture (joints releves, cases tuilees, inox). Voir _TileDebug dans
+		/// le shader.</summary>
+		public bool TileDebug;
+
 		public float DirPower;
 		public float Spread;
 		public float Wrap;
@@ -1149,11 +1161,18 @@ namespace Losket
 				// Bouclier reconnu a son nom : de la ceramique aussi, sans revenu.
 				// La temperature reste : elle teinte les coulures pales, comme
 				// sur les autres tuiles peintes.
-				m.SetFloat("_TemperGain", ceramic || kind == SurfaceTiles ? 0f : style.TemperGain);
+				m.SetFloat("_TemperGain", ceramic || kind == SurfaceTiles || p.NoTemper
+					? 0f : style.TemperGain);
 				// L'inox d'un vaisseau de tuiles n'a pas le revenu en aplats du
 				// preregle Metal, qui le couvrait de taches bleues, mais un film
 				// d'oxyde pale sur le dos du nez (LeeFilm dans le shader).
-				m.SetFloat("_LeeTemper", metal ? 1f : 0f);
+				// Sans revenu du tout (NoTemper), la meme branche du shader sert :
+				// avec un gain nul elle ne dessine ni aplat ni film, et laisse au
+				// depot sa couleur.
+				m.SetFloat("_LeeTemper", metal || p.NoTemper ? 1f : 0f);
+				// Vue "limites des tuiles" : 1 sur une surface au motif Tuiles,
+				// 2 sur un maillage que le tri a classe inox.
+				m.SetFloat("_TileDebug", !p.TileDebug || p.Pattern <= 1.5f ? 0f : metal ? 2f : 1f);
 				m.SetVector("_HullTip", new Vector4(p.Hull.Tip.x, p.Hull.Tip.y, p.Hull.Tip.z,
 					Mathf.Max(p.Hull.Radius, 0.05f)));
 				m.SetVector("_HullAxis", new Vector4(p.Hull.Axis.x, p.Hull.Axis.y, p.Hull.Axis.z,
