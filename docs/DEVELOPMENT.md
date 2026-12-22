@@ -59,6 +59,32 @@ The same build runs from the command line, with the Unity editor closed:
 The exit code is 0 even when a shader fails to compile: look for the
 `[Losket] bundle ecrit` line in the log.
 
+### Choosing part presets
+
+```bash
+python Tools/part_presets.py
+```
+
+A small window (Python 3, numpy, Pillow) to set the `LOSKET` node of a part
+mod part by part. It lists the mods of a KSP install that add parts, and shows
+each part twice: the thumbnail KSP stored in a `@thumbs` folder, when there is
+one, and a render of its `.mu` model that can be turned with the mouse. The
+render shows the default B9PartSwitch or stock variant, and only knows the
+switches written in the PART itself. Parts created by a `+PART` patch are not
+listed.
+
+Settings already written, in Losket or in the mod, are read back. Two exports:
+
+- **Enregistrer dans Losket** writes `GameData/Losket/Patches/losket-<mod>.cfg`,
+  or the file that already covers the mod. The whole file is rewritten, one
+  `@PART` block per part: hand-written comments and wildcards are lost. Run
+  `Tools/build.ps1` to deploy it.
+- **Exporter pour le mod** writes a file for the mod's own folder. It wins over
+  the one shipped with Losket.
+
+The KSP install is only read. `Tools/ksp_parts.py` holds the parsing, the
+export and the renderer.
+
 ### Previewing the pattern without the game
 
 ```bash

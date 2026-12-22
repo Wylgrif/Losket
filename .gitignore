@@ -40,3 +40,6 @@ shabby/
 # Contient des photos de tiers (SpaceX, NASA) qui n'ont rien a faire dans un
 # depot publie. Les captures destinees au README vivent dans docs/images/.
 Exemples/
+
+# --- Python (Tools/) ---
+__pycache__/
