@@ -455,8 +455,9 @@ Parts added or changed afterwards are not updated: apply again.
 
 ## Compatibility
 
-Tested against Deferred, Restock, TURD and TexturesUnlimited (version 1.6.0.26 and later for better behavior), ShineFix, and
+Tested against Deferred, Restock, TURD and TexturesUnlimited (version 1.6.0.26 and later for better behavior), ShineFix, KSP Retooled, and
 against modded parts.
+Works on Linux.
 
 ## Languages
 
