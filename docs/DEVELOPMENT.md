@@ -245,15 +245,16 @@ session. The component is destroyed when the stock launcher is, because
 Toolbar Controller stops listening to the launcher at that point and would not
 put the button back.
 
-**Procedural Tiled Heatshield** (`GameData/AblatorDecals`, 1.12.1). Its tiles
+**Procedural Tiled Heatshield** (`GameData/AblatorDecals`, 1.12.1 and 2.0.0). Its tiles
 are real geometry: each tile is its own little mesh (top and bevel sharing
 vertices, side walls apart), mapped to a random cell of a 4x4 atlas, with the
-joints and the back in the last two submeshes. The Tiles pattern needs the
+joints and the back in the two submeshes after them (2.0.0 adds more, see
+below). The Tiles pattern needs the
 opposite, joints painted in a texture and UVs continuous from one tile to the
 next. `LosketTileChart` builds both from the geometry, on the CPU:
 
 - tiles are the vertex-connected components whose UVs span an area, outside
-  the last two submeshes (walls, plain partial tiles and filler skin have
+  the joint, back, carbon and glow submeshes (walls, plain partial tiles and filler skin have
   degenerate UVs: 310 components for the 311 tiles of the Mk1 cockpit cover);
 - the graph of neighbouring tiles is unfolded from the most exposed tile,
   shortest path first, carrying the tangent frame from tile to tile by the
@@ -306,6 +307,32 @@ the mod's own reentry look switched off after its `Update` (streak renderers
 by `forceRenderingOff`, tile tint reset to the fresh value, learnt
 from the mod whenever it shows a fresh tile). The `FX` in the overlay shader
 names makes the mod skip our overlays when it scans the hull to tile.
+Version 2.0.0 of the mod changed its meshes in three ways, each of which
+broke the chart (`LosketTiledShield.TileLayout`, `LosketTileChart.Weld`):
+
+- submeshes are now tile bins, joints, back, carbon bins and, in flight only,
+  a glow sheet that repeats every tile and joint triangle. With the sheet
+  counted, no edge belongs to a single triangle any more (charts logged with
+  "0 aretes") and every overlay is drawn twice. The bin counts are read from
+  the mod's `TileHost`; without them the 1.12.1 layout is assumed. The
+  overlay gets one material slot less than the mesh has submeshes, so the
+  sheet, always last, is not drawn;
+- the carbon edge band is a soup of loose triangles, not tiles: it follows the
+  nearest tile, like the joints;
+- tiles cut by an edge are loose triangles too. Vertices at the same place with
+  the same UVs are welded, and crumbs under 5 % of the typical tile are not
+  tiles. On the mod's 2.0.0 covers the chart now finds 247 tiles for 248
+  announced (Mk1 cockpit), 665 for 665 (Mk1-3 pod), 2491 for 2512 (Mk3
+  cockpit), in 1 to 5 sheets, the same in the editor and in flight.
+
+It also moved the mod's streak meshes from render queue 3001/3002 to
+2499/2500. The census only skips queue 3000 and above, so it took these
+hidden meshes for hull: the covered part's soot was laid on them, cut out by the
+streak texture's alpha, and showed as hard-edged black bars across the tiles
+(2026-12-25 flight). They are now skipped for what they are, whatever the
+setting (`LosketTiledShield.IsStreakRenderer`: a child of a tile mesh, or its
+name).
+
 Two things the rig sets differently on relief tiles under the Tiles pattern
 (`LosketOverlayRig.Apply`), both from the 2026-11-28 flight test:
 

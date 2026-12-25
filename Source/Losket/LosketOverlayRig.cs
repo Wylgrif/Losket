@@ -313,6 +313,11 @@ namespace Losket
 		// quand le motif Tuiles est choisi (null pour un maillage skinne).
 		private readonly List<bool> tileSources = new List<bool>();
 		private readonly List<MeshFilter> filters = new List<MeshFilter>();
+		// Maillage de tuiles et son decoupage (LosketTiledShield.TileLayout),
+		// relu quand le mod refait le maillage.
+		private readonly List<Mesh> tileMeshes = new List<Mesh>();
+		private readonly List<LosketTiledShield.TileLayout> tileLayouts =
+			new List<LosketTiledShield.TileLayout>();
 		private bool skipTiles;
 
 		// Motif Tuiles, option "Parties metalliques" (BurnParams.MetalParts) :
@@ -497,6 +502,12 @@ namespace Losket
 					continue;
 				}
 				if (IsOverlayName(source.name)) {
+					continue;
+				}
+				// Trainees de Procedural Tiled Heatshield : un dessin plaque sur
+				// ses tuiles, pas une surface. Pour tous les rigs, poussiere et
+				// moteurs compris, et que le reglage soit coche ou non.
+				if (LosketTiledShield.IsStreakRenderer(source)) {
 					continue;
 				}
 				// Fleches de l'overlay aerodynamique (F12) : KSP les cree a la
@@ -835,7 +846,13 @@ namespace Losket
 					bounds = mesh.bounds;
 				}
 				// Un materiau par sous-maillage, sinon seuls les premiers sont couverts.
-				var slots = new Material[mesh.subMeshCount];
+				// Moins sur des tuiles en relief : la nappe de lueur du mod, en
+				// dernier, repete les tuiles et doublerait le depot. Un
+				// sous-maillage sans materiau n'est pas dessine.
+				var isTile = filter != null && LosketTiledShield.IsTileRenderer(source);
+				var layout = isTile
+					? LosketTiledShield.LayoutOf(source, mesh) : new LosketTiledShield.TileLayout();
+				var slots = new Material[isTile ? layout.Surface : mesh.subMeshCount];
 				for (var i = 0; i < slots.Length; i++) {
 					slots[i] = material;
 				}
@@ -851,8 +868,9 @@ namespace Losket
 				repairCounts.Add(0);
 				meshBounds.Add(bounds);
 				baseMasks.Add(mask);
-				var isTile = filter != null && LosketTiledShield.IsTileRenderer(source);
 				tileSources.Add(isTile);
+				tileMeshes.Add(isTile && layout.Known ? mesh : null);
+				tileLayouts.Add(layout);
 				filters.Add(filter);
 				surfaceKinds.Add(SurfaceUnknown);
 				surfaceTextures.Add(null);
@@ -1204,8 +1222,10 @@ namespace Losket
 					// Tuiles en vraie geometrie : ni joints peints ni UV continus.
 					// La carte des tuiles fournit les deux (LosketTileChart) ;
 					// tant qu'elle n'est pas prete, le motif ne dessine rien.
-					chart = LosketTileChart.For(SourceMesh(src),
-						ObjectRoot(r).InverseTransformDirection(p.WorldFlowDir));
+					// Pas de carte sur un decoupage suppose : elle est gardee par
+					// maillage, fausse elle le resterait.
+					chart = tileLayouts[i].Known ? LosketTileChart.For(SourceMesh(src), tileLayouts[i],
+						ObjectRoot(r).InverseTransformDirection(p.WorldFlowDir)) : null;
 					m.SetTexture("_SeamMap", chart != null ? chart.Seam : null);
 					m.SetFloat("_SeamOn", chart != null ? 1f : 0f);
 					m.SetTexture("_TileBase", chart != null ? chart.Base : null);
@@ -1297,15 +1317,21 @@ namespace Losket
 		}
 
 		/// <summary>
-		/// Garde un materiau par sous-maillage sur l'overlay d'un maillage de
-		/// tuiles : le mod reconstruit ce maillage sur place (reglage change
+		/// Garde un materiau par sous-maillage a couvrir sur l'overlay d'un
+		/// maillage de tuiles : le mod reconstruit ce maillage sur place (reglage change
 		/// dans l'editeur, tuiles perdues en vol) et leur nombre change avec
 		/// lui. Sans cela les sous-maillages en plus resteraient nus.
 		/// </summary>
 		private void SyncSlots(int i, Renderer r, Material m, Renderer source)
 		{
 			var mesh = SourceMesh(source);
-			var count = mesh != null ? mesh.subMeshCount : 0;
+			if (mesh == null || ReferenceEquals(mesh, tileMeshes[i])) {
+				return;
+			}
+			var layout = LosketTiledShield.LayoutOf(source, mesh);
+			tileLayouts[i] = layout;
+			tileMeshes[i] = layout.Known ? mesh : null;
+			var count = layout.Surface;
 			if (count == 0 || count == materialSlots[i].Length) {
 				return;
 			}
@@ -1807,6 +1833,8 @@ namespace Losket
 			baseMasks.Clear();
 			sourceShaders.Clear();
 			tileSources.Clear();
+			tileMeshes.Clear();
+			tileLayouts.Clear();
 			filters.Clear();
 			surfaceKinds.Clear();
 			surfaceTextures.Clear();

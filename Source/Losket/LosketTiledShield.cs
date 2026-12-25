@@ -29,7 +29,7 @@ namespace Losket
 	/// par reflexion, dont un membre prive (la liste des maillages de tuiles
 	/// d'une piece). Si une version future le renomme, les tuiles reviennent
 	/// au rig de la piece couverte et la brulure du mod n'est plus coupee, avec
-	/// une ligne au journal. Verifie sur la version 1.12.1.
+	/// une ligne au journal. Verifie sur les versions 1.12.1 et 2.0.0.
 	/// </summary>
 	internal static class LosketTiledShield
 	{
@@ -45,6 +45,10 @@ namespace Losket
 		private static FieldInfo hostsField;
 		private static PropertyInfo hostGo;
 		private static PropertyInfo hostMaterials;
+		private static FieldInfo markerOwner;
+		private static PropertyInfo hostBins;
+		private static PropertyInfo hostCarbonBins;
+		private static PropertyInfo hostCarbonClassic;
 
 		private static readonly int ColorId = Shader.PropertyToID("_Color");
 		private static readonly int SpecColorId = Shader.PropertyToID("_SpecColor");
@@ -90,6 +94,11 @@ namespace Losket
 				var hostType = loaded.assembly.GetType("AblatorDecals.TileHost", false);
 				hostGo = hostType != null ? hostType.GetProperty("Go", any) : null;
 				hostMaterials = hostType != null ? hostType.GetProperty("Materials", any) : null;
+				markerOwner = markerType != null ? markerType.GetField("owner", any) : null;
+				hostBins = hostType != null ? hostType.GetProperty("BinCount", any) : null;
+				// Absents de la version 1.12.1 : pas de tuiles carbone.
+				hostCarbonBins = hostType != null ? hostType.GetProperty("CarbonBinCount", any) : null;
+				hostCarbonClassic = hostType != null ? hostType.GetProperty("CarbonClassic", any) : null;
 				break;
 			}
 			if (moduleType == null) {
@@ -101,7 +110,74 @@ namespace Losket
 					: "maillages de tuiles introuvables (interface changee), elles suivent la piece couverte") + ", " +
 				(hostsField != null && hostGo != null && hostMaterials != null
 					? "sa brulure peut etre remplacee"
-					: "sa brulure ne peut pas etre coupee (interface changee)"));
+					: "sa brulure ne peut pas etre coupee (interface changee)") +
+				(markerOwner != null && hostBins != null
+					? "" : ", decoupage des maillages suppose (interface changee)"));
+		}
+
+		/// <summary>
+		/// Decoupage d'un maillage de tuiles du mod en sous-maillages
+		/// (TileHost.MakeMesh), dans l'ordre : Bins groupes de tuiles, les
+		/// joints, le dos, puis depuis la version 2.0.0 Carbon groupes de
+		/// tuiles carbone et, en vol seulement, une nappe de lueur qui REPREND
+		/// tous les triangles des tuiles et des joints. La nappe n'est pas une
+		/// surface : comptee avec le reste, elle double chaque triangle (plus
+		/// aucune arete de bord, donc plus de joints dans la carte) et fait
+		/// dessiner chaque overlay deux fois.
+		/// </summary>
+		public struct TileLayout
+		{
+			public int Bins;
+			public int Carbon;
+			/// <summary>Sous-maillages a couvrir : tous sauf la nappe de lueur,
+			/// qui est toujours la derniere.</summary>
+			public int Surface;
+			/// <summary>Faux si le mod n'a pas (encore) ce maillage dans sa
+			/// liste : decoupage suppose, a relire plus tard.</summary>
+			public bool Known;
+		}
+
+		/// <summary>Decoupage du maillage de tuiles porte par ce renderer. Lu
+		/// par reflexion : a garder par maillage, pas a relire a chaque image.</summary>
+		public static TileLayout LayoutOf(Renderer renderer, Mesh mesh)
+		{
+			Resolve();
+			var count = mesh != null ? mesh.subMeshCount : 0;
+			// Repli : le decoupage de la version 1.12.1, joints et dos en dernier.
+			var layout = new TileLayout { Bins = count > 2 ? count - 2 : count, Surface = count };
+			if (renderer == null || markerOwner == null || hostsField == null || hostGo == null || hostBins == null) {
+				layout.Known = true;   // rien de mieux a attendre
+				return layout;
+			}
+			var marker = renderer.GetComponent(markerType);
+			var owner = marker != null ? markerOwner.GetValue(marker) as PartModule : null;
+			var hosts = owner != null && moduleType.IsInstanceOfType(owner)
+				? hostsField.GetValue(owner) as IList : null;
+			if (hosts == null) {
+				return layout;
+			}
+			for (var i = 0; i < hosts.Count; i++) {
+				var host = hosts[i];
+				if (host == null || hostGo.GetValue(host, null) as GameObject != renderer.gameObject) {
+					continue;
+				}
+				int bins, carbon;
+				CountsOf(host, out bins, out carbon);
+				layout.Known = true;
+				if (bins + 2 + carbon <= count) {
+					layout.Bins = bins;
+					layout.Carbon = carbon;
+					layout.Surface = bins + 2 + carbon;
+				}
+				break;
+			}
+			return layout;
+		}
+
+		private static void CountsOf(object host, out int bins, out int carbon)
+		{
+			bins = (int)hostBins.GetValue(host, null);
+			carbon = hostCarbonBins != null ? (int)hostCarbonBins.GetValue(host, null) : 0;
 		}
 
 		/// <summary>Module "tuiles" du mod sur cette piece, null sinon.</summary>
@@ -116,6 +192,29 @@ namespace Losket
 		{
 			Resolve();
 			return markerType != null && renderer != null && renderer.GetComponent(markerType) != null;
+		}
+
+		/// <summary>
+		/// Vrai si le renderer est une trainee du mod : un maillage plaque a
+		/// 4 mm au-dessus des tuiles, accroche sous elles, dont la texture porte
+		/// le dessin en transparence. Ce n'est pas une surface. Jusqu'a la
+		/// version 1.12.1 sa file de rendu (3001) suffisait a l'ecarter ; la
+		/// 2.0.0 l'a passee a 2499, et Losket y deposait la suie de la piece
+		/// couverte, decoupee selon ce dessin : des barres noires sur les
+		/// tuiles, visibles meme quand la trainee elle-meme etait cachee.
+		/// </summary>
+		public static bool IsStreakRenderer(Renderer renderer)
+		{
+			Resolve();
+			if (moduleType == null || renderer == null) {
+				return false;
+			}
+			var parent = renderer.transform.parent;
+			if (markerType != null && parent != null && parent.GetComponent(markerType) != null) {
+				return true;
+			}
+			var name = renderer.name;
+			return name == StreaksName || name == CrossStreaksName;
 		}
 
 		/// <summary>Vrai si l'on sait retrouver les maillages de tuiles d'une
@@ -163,13 +262,20 @@ namespace Losket
 		/// sa brulure. Garde par le ModuleLosketBurn de cette piece.</summary>
 		public sealed class DecalState
 		{
-			/// <summary>Teinte des tuiles neuves, telle que le mod la pose.</summary>
-			public Color Tint;
-			public bool TintKnown;
+			/// <summary>Teinte des tuiles neuves, telle que le mod la pose ; les
+			/// tuiles carbone (2.0.0) ont la leur.</summary>
+			public FreshTint Tile;
+			public FreshTint Carbon;
 			public Color Spec;
 			public bool Suppressed;
 			public int Tick;
 			public bool Warned;
+		}
+
+		public struct FreshTint
+		{
+			public Color Color;
+			public bool Known;
 		}
 
 		/// <summary>
@@ -208,7 +314,7 @@ namespace Losket
 						Hide(go.transform, CrossStreaksName, suppress);
 					}
 					if (suppress) {
-						ResetTint(decal, hostMaterials.GetValue(host, null) as Material[], state);
+						ResetTints(decal, host, state);
 					}
 				}
 				if (suppress != state.Suppressed) {
@@ -244,15 +350,37 @@ namespace Losket
 		/// <summary>
 		/// Rend aux tuiles leur etat neuf. Le mod (TileHost.SetBinChar) tire
 		/// _Color vers une teinte de brulure et baisse le lissage, le metal et
-		/// le speculaire a proportion de l'ablateur consomme. Les deux derniers
-		/// materiaux d'un maillage sont ses joints et son dos : jamais teintes.
+		/// le speculaire a proportion de l'ablateur consomme. Les joints, le dos
+		/// et la nappe de lueur ne sont jamais teintes : on n'y touche pas
+		/// (TileLayout pour l'ordre des materiaux).
 		/// </summary>
-		private static void ResetTint(PartModule decal, Material[] materials, DecalState state)
+		private static void ResetTints(PartModule decal, object host, DecalState state)
 		{
+			var materials = hostMaterials.GetValue(host, null) as Material[];
 			if (materials == null) {
 				return;
 			}
-			for (var k = 0; k < materials.Length - 2; k++) {
+			int bins = materials.Length - 2, carbon = 0;
+			if (hostBins != null) {
+				CountsOf(host, out bins, out carbon);
+			}
+			ResetTint(decal, materials, 0, bins, state.Spec, ref state.Tile, false);
+			if (carbon > 0) {
+				// Style "classique" : les memes tuiles que le reste, meme teinte.
+				var classic = hostCarbonClassic != null && (bool)hostCarbonClassic.GetValue(host, null);
+				if (classic) {
+					ResetTint(decal, materials, bins + 2, carbon, state.Spec, ref state.Tile, false);
+				} else {
+					ResetTint(decal, materials, bins + 2, carbon, state.Spec, ref state.Carbon, true);
+				}
+			}
+		}
+
+		private static void ResetTint(PartModule decal, Material[] materials, int first, int count,
+			Color spec, ref FreshTint tint, bool carbon)
+		{
+			var end = Mathf.Min(first + count, materials.Length);
+			for (var k = first; k < end; k++) {
 				var m = materials[k];
 				if (m == null) {
 					continue;
@@ -266,20 +394,20 @@ namespace Losket
 					(!m.HasProperty(GlossMapScaleId) || m.GetFloat(GlossMapScaleId) > 0.999f);
 				if (fresh) {
 					if (m.HasProperty(ColorId)) {
-						state.Tint = m.GetColor(ColorId);
-						state.TintKnown = true;
+						tint.Color = m.GetColor(ColorId);
+						tint.Known = true;
 					}
 					continue;
 				}
-				if (!state.TintKnown) {
-					state.Tint = FallbackTint(decal, m);
-					state.TintKnown = true;
+				if (!tint.Known) {
+					tint.Color = FallbackTint(decal, m, carbon);
+					tint.Known = true;
 				}
-				if (m.HasProperty(ColorId) && m.GetColor(ColorId) != state.Tint) {
-					m.SetColor(ColorId, state.Tint);
+				if (m.HasProperty(ColorId) && m.GetColor(ColorId) != tint.Color) {
+					m.SetColor(ColorId, tint.Color);
 				}
-				if (m.HasProperty(SpecColorId) && m.GetColor(SpecColorId) != state.Spec) {
-					m.SetColor(SpecColorId, state.Spec);
+				if (m.HasProperty(SpecColorId) && m.GetColor(SpecColorId) != spec) {
+					m.SetColor(SpecColorId, spec);
 				}
 				if (m.HasProperty(SmoothnessId)) {
 					m.SetFloat(SmoothnessId, 1f);
@@ -309,15 +437,21 @@ namespace Losket
 		/// <summary>
 		/// Teinte des tuiles neuves quand on ne l'a pas encore vue (vaisseau
 		/// recharge deja brule) : les valeurs de ModuleAblativeDecal.ApplyChar
-		/// en version 1.12.1, selon la finition, le motif et le shader. Blanc
-		/// hors des shaders PBR et pour les finitions claires.
+		/// en versions 1.12.1 et 2.0.0, selon la finition, le motif et le
+		/// shader. Blanc hors des shaders PBR et pour les finitions claires.
 		/// </summary>
-		private static Color FallbackTint(PartModule decal, Material m)
+		private static Color FallbackTint(PartModule decal, Material m, bool carbon)
 		{
 			var shader = m.shader != null ? m.shader.name : "";
 			if (shader.StartsWith("KSP/Emissive", StringComparison.Ordinal) ||
 			    shader.StartsWith("KSP/Diffuse", StringComparison.Ordinal)) {
 				return Color.white;
+			}
+			if (carbon) {
+				var pattern = Text(decal, "pattern");
+				return string.Equals(pattern, "Square", StringComparison.OrdinalIgnoreCase) ||
+				       string.Equals(pattern, "Brick", StringComparison.OrdinalIgnoreCase)
+					? new Color(0.82f, 0.82f, 0.81f) : new Color(0.76f, 0.78f, 0.82f);
 			}
 			var finish = Text(decal.part != null && decal.part.Modules.Contains(FinishModule)
 				? decal.part.Modules[FinishModule] : null, "finish");

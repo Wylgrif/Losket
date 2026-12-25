@@ -17,11 +17,16 @@ namespace Losket
 	///
 	/// On fabrique donc les deux a partir de la geometrie :
 	///  1. les tuiles sont les composantes du maillage (sommets partages) dont
-	///     les UV couvrent une surface, hors des deux derniers sous-maillages
-	///     du mod (ses joints et son dos). Leurs flancs, les tuiles partielles
+	///     les UV couvrent une surface, hors des sous-maillages du mod qui
+	///     n'en sont pas (ses joints, son dos, sa nappe de lueur : voir
+	///     LosketTiledShield.TileLayout). Leurs flancs, les tuiles partielles
 	///     pleines et la peau de remplissage ont des UV degeneres : mesure sur
 	///     les capots livres par le mod, 310 composantes sur 1480 pour les 311
-	///     tuiles annoncees du cockpit Mk1 ;
+	///     tuiles annoncees du cockpit Mk1. Depuis la version 2.0.0 une tuile
+	///     coupee par un bord est une soupe de triangles sans sommets communs :
+	///     on les recoud par leurs sommets confondus (meme place, memes UV,
+	///     Weld), et ce qui reste en miettes n'est pas compte pour une tuile
+	///     (MinTile). Sans cela, 8310 "tuiles" pour les 2512 du cockpit Mk3 ;
 	///  2. on deplie le graphe des tuiles voisines (centres a moins d'un pas
 	///     et demi) depuis la tuile la plus exposee, de proche en proche et par
 	///     plus court chemin : chaque tuile est posee dans le plan a partir de
@@ -151,9 +156,6 @@ namespace Losket
 		/// du Starship SEP Block 3.</summary>
 		private const byte BaseDark = 69;
 		private const byte BaseLight = 255;
-		/// <summary>Derniers sous-maillages d'un maillage de tuiles du mod, qui
-		/// ne sont pas des tuiles : les joints, puis le dos (TileHost.Apply).</summary>
-		private const int TrailingSubMeshes = 2;
 		/// <summary>Passes de repartition de l'erreur de depliage : a chacune,
 		/// un decalage s'etale d'une tuile de plus de part et d'autre.</summary>
 		private const int RelaxPasses = 60;
@@ -170,6 +172,10 @@ namespace Losket
 		/// les deux tiers des tuiles rectangulaires d'un cone, pour rien.</summary>
 		private const float LooseRoom = 0.9f;
 		private const float LinkedRoom = 0.7f;
+		/// <summary>Aire d'une tuile en dessous de laquelle c'est une miette de
+		/// decoupe, en part de la tuile typique : elle suit la tuile voisine au
+		/// lieu d'avoir sa place et son contour.</summary>
+		private const float MinTile = 0.05f;
 
 		// --- Cache par maillage d'origine -----------------------------------
 
@@ -234,10 +240,11 @@ namespace Losket
 		/// construction par image, delai apres un changement) ou si le maillage
 		/// n'a pas de tuiles reconnaissables. A appeler a chaque image : c'est
 		/// l'appel qui detecte que le mod a reconstruit ses tuiles.
+		/// layout : decoupage du maillage (LosketTiledShield.LayoutOf).
 		/// windward : normale des faces les plus exposees, repere du maillage ;
 		/// la carte part de la, ses coupures tombent a l'oppose.
 		/// </summary>
-		public static LosketTileChart For(Mesh source, Vector3 windward)
+		public static LosketTileChart For(Mesh source, LosketTiledShield.TileLayout layout, Vector3 windward)
 		{
 			if (source == null) {
 				return null;
@@ -274,7 +281,7 @@ namespace Losket
 			}
 			lastBuildFrame = Time.frameCount;
 			try {
-				e.Chart = Build(source, windward);
+				e.Chart = Build(source, layout, windward);
 			} catch (Exception ex) {
 				LosketBootstrap.LogError("carte de tuiles de '" + source.name + "' : " + ex);
 				e.Chart = null;
@@ -330,7 +337,7 @@ namespace Losket
 
 		// --- Construction ----------------------------------------------------
 
-		private static LosketTileChart Build(Mesh source, Vector3 windward)
+		private static LosketTileChart Build(Mesh source, LosketTiledShield.TileLayout layout, Vector3 windward)
 		{
 			if (!source.isReadable) {
 				LosketBootstrap.Log("carte de tuiles : maillage '" + source.name + "' illisible, pas de motif Tuiles dessus");
@@ -339,21 +346,24 @@ namespace Losket
 			var started = Time.realtimeSinceStartup;
 			var verts = source.vertices;
 			var uvs = source.uv;
-			var tris = source.triangles;
+			int tileTris;
+			var tris = Triangles(source, layout, out tileTris);
 			var nv = verts.Length;
 			var nt = tris.Length / 3;
 			if (nv == 0 || nt == 0 || uvs.Length != nv) {
 				return null;
 			}
-			// Triangles des tuiles : tous les sous-maillages sauf les derniers.
-			var subs = source.subMeshCount;
-			var tileTris = subs > TrailingSubMeshes
-				? (int)(source.GetIndexStart(subs - TrailingSubMeshes) / 3) : nt;
 
 			// 1. Composantes par sommets partages.
 			var parent = new int[nv];
 			for (var i = 0; i < nv; i++) {
 				parent[i] = i;
+			}
+			var weld = Weld(verts, uvs, tris, tileTris);
+			for (var i = 0; i < nv; i++) {
+				if (weld[i] != i) {
+					parent[Find(parent, i)] = Find(parent, weld[i]);
+				}
 			}
 			for (var t = 0; t < nt; t++) {
 				var a = Find(parent, tris[3 * t]);
@@ -389,12 +399,14 @@ namespace Losket
 			var cWeight = new float[nc];
 			var cUv = new float[nc];
 			var cEdge = new float[nc];
+			var cTris = new int[nc];
 			for (var t = 0; t < nt; t++) {
 				int i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
 				var c = compOf[i0];
 				Vector3 p0 = verts[i0], p1 = verts[i1], p2 = verts[i2];
 				var av = 0.5f * Vector3.Cross(p1 - p0, p2 - p0);
 				var area = av.magnitude;
+				cTris[c]++;
 				cArea[c] += av;
 				cCenter[c] += (p0 + p1 + p2) * (area / 3f);
 				cWeight[c] += area;
@@ -409,15 +421,35 @@ namespace Losket
 				}
 			}
 
-			// 3. Les tuiles : composantes aux UV non degeneres.
+			// 3. Les tuiles : composantes aux UV non degeneres, miettes a part.
+			// Tuile typique : celle qui partage l'aire carrelee en deux. Une
+			// mediane en nombre tomberait dans les miettes, bien plus nombreuses.
 			var tileOf = new int[nc];
 			var tiles = 0;
+			var candidates = new List<float>();
+			var candidateArea = 0f;
+			for (var c = 0; c < nc; c++) {
+				if (cUv[c] > 1e-7f) {
+					candidates.Add(cArea[c].magnitude);
+					candidateArea += cArea[c].magnitude;
+				}
+			}
+			candidates.Sort();
+			var typical = 0f;
+			for (int i = 0, n = candidates.Count; i < n && candidateArea > 0f; i++) {
+				typical += candidates[i];
+				if (typical >= 0.5f * candidateArea) {
+					typical = candidates[i];
+					break;
+				}
+			}
+			var smallestTile = Mathf.Max(1e-6f, MinTile * typical);
 			for (var c = 0; c < nc; c++) {
 				cEdge[c] = Mathf.Sqrt(cEdge[c]);
 				if (cWeight[c] > 0f) {
 					cCenter[c] /= cWeight[c];
 				}
-				tileOf[c] = cUv[c] > 1e-7f && cArea[c].sqrMagnitude > 1e-12f ? tiles++ : -1;
+				tileOf[c] = cUv[c] > 1e-7f && cArea[c].magnitude > smallestTile ? tiles++ : -1;
 			}
 			if (tiles < 3) {
 				LosketBootstrap.Log("carte de tuiles : '" + source.name + "' n'a pas de tuiles reconnaissables (" +
@@ -676,12 +708,14 @@ namespace Losket
 			}
 
 			// 7. Tuile de chaque sommet : la sienne ; pour le reste, la plus
-			// proche du centre de sa composante (flanc, tuile partielle) ou du
-			// sommet lui-meme (grande face de remplissage).
+			// proche du centre de sa composante (flanc, tuile partielle, triangle
+			// ou quad isole du ruban carbone : pose d'un bloc, sinon il s'etire
+			// entre deux feuillets) ou du sommet lui-meme (grande face de
+			// remplissage).
 			var compTile = new int[nc];
 			for (var c = 0; c < nc; c++) {
 				compTile[c] = tileOf[c];
-				if (tileOf[c] < 0 && cEdge[c] <= 2f * pitch) {
+				if (tileOf[c] < 0 && (cEdge[c] <= 2f * pitch || cTris[c] <= 2)) {
 					compTile[c] = grid.NearestTo(tCenter, cCenter[c], 3);
 				}
 			}
@@ -716,9 +750,9 @@ namespace Losket
 				if (tileOf[compOf[i0]] < 0) {
 					continue;
 				}
-				edgeKeys[edges++] = EdgeKey(i0, i1, nv);
-				edgeKeys[edges++] = EdgeKey(i1, i2, nv);
-				edgeKeys[edges++] = EdgeKey(i2, i0, nv);
+				edgeKeys[edges++] = EdgeKey(weld[i0], weld[i1], nv);
+				edgeKeys[edges++] = EdgeKey(weld[i1], weld[i2], nv);
+				edgeKeys[edges++] = EdgeKey(weld[i2], weld[i0], nv);
 			}
 			Array.Sort(edgeKeys, 0, edges);
 
@@ -780,6 +814,95 @@ namespace Losket
 				(perTile < MinTexelsPerTile
 					? " - bouclier trop grand pour la carte, joints peu lisibles" : ""));
 			return chart;
+		}
+
+		private struct WeldKey : IEquatable<WeldKey>
+		{
+			public int X, Y, Z, U, V;
+
+			public bool Equals(WeldKey o)
+			{
+				return X == o.X && Y == o.Y && Z == o.Z && U == o.U && V == o.V;
+			}
+
+			public override bool Equals(object o)
+			{
+				return o is WeldKey && Equals((WeldKey)o);
+			}
+
+			public override int GetHashCode()
+			{
+				unchecked {
+					return (((X * 73856093) ^ (Y * 19349663)) ^ (Z * 83492791)) * 31 + U * 7919 + V;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Pour chaque sommet, celui qui le represente : le premier sommet au
+		/// meme endroit (0,25 mm) avec les memes UV. Les UV separent deux
+		/// tuiles qui se touchent, chacune ayant sa case d'atlas. Seuls les
+		/// triangles aux UV etendus comptent : un flanc partage ses sommets
+		/// avec le bord du dessus, et n'est pas la tuile.
+		/// </summary>
+		private static int[] Weld(Vector3[] verts, Vector2[] uvs, int[] tris, int tileTris)
+		{
+			var weld = new int[verts.Length];
+			for (var i = 0; i < weld.Length; i++) {
+				weld[i] = i;
+			}
+			var seen = new bool[verts.Length];
+			var first = new Dictionary<WeldKey, int>();
+			for (var t = 0; t < tileTris; t++) {
+				Vector2 u0 = uvs[tris[3 * t]], a = uvs[tris[3 * t + 1]] - u0, b = uvs[tris[3 * t + 2]] - u0;
+				if (Mathf.Abs(a.x * b.y - a.y * b.x) < 1e-9f) {
+					continue;
+				}
+				for (var k = 0; k < 3; k++) {
+					var i = tris[3 * t + k];
+					if (seen[i]) {
+						continue;
+					}
+					seen[i] = true;
+					var key = new WeldKey {
+						X = Mathf.RoundToInt(verts[i].x * 4000f),
+						Y = Mathf.RoundToInt(verts[i].y * 4000f),
+						Z = Mathf.RoundToInt(verts[i].z * 4000f),
+						U = Mathf.RoundToInt(uvs[i].x * 2048f),
+						V = Mathf.RoundToInt(uvs[i].y * 2048f),
+					};
+					int j;
+					if (first.TryGetValue(key, out j)) {
+						weld[i] = j;
+					} else {
+						first[key] = i;
+					}
+				}
+			}
+			return weld;
+		}
+
+		/// <summary>Triangles du maillage, ceux des tuiles d'abord (tileTris
+		/// triangles), puis les bordures carbone, les joints et le dos. Le
+		/// carbone n'est pas carrele : c'est un ruban continu de triangles
+		/// isoles, dont chacun passerait pour une tuile. Comme les joints, il
+		/// suit la tuile la plus proche, et les coulures s'y prolongent. La nappe de
+		/// lueur est laissee de cote : elle repete les triangles des tuiles, et
+		/// une arete vue deux fois n'est plus un bord (carte sans joints).</summary>
+		private static int[] Triangles(Mesh source, LosketTiledShield.TileLayout layout, out int tileTris)
+		{
+			var result = new List<int>();
+			for (var s = 0; s < layout.Bins; s++) {
+				result.AddRange(source.GetTriangles(s));
+			}
+			tileTris = result.Count / 3;
+			for (var s = 0; s < layout.Carbon; s++) {
+				result.AddRange(source.GetTriangles(layout.Bins + 2 + s));
+			}
+			for (var s = layout.Bins; s < Mathf.Min(layout.Bins + 2, layout.Surface); s++) {
+				result.AddRange(source.GetTriangles(s));
+			}
+			return result.ToArray();
 		}
 
 		private static int Find(int[] parent, int i)
